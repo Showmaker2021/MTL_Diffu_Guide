@@ -1,3 +1,4 @@
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -561,20 +562,20 @@ class MTL_Decoder(nn.Module):
 
         self.Wq_last = nn.Linear(embedding_dim + 4, head_num * qkv_dim, bias=False)
         
-        # Node attention
         self.Wk_nodes = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv_nodes = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         
-        # Slot attention
         self.Wk_slots = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv_slots = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         
-        # Gating mechanism
-        self.slot_gate = nn.Linear(embedding_dim + 4, 1)
-        # Inference-only ablation: force gate weight beta = 0 (node-attention only)
-        self.gate_off = model_params.get('gate_off', False)
+        self.slot_pointer_proj = nn.Linear(head_num * qkv_dim, embedding_dim)
+        self.Wk_node_for_slot = nn.Linear(embedding_dim, embedding_dim, bias=False)
         
-        # Multi-head combine (Pure Linear, no MOE)
+        self.slot_gate = nn.Linear(embedding_dim + 4, 1)
+        self.slot_gate_cap = 0.3
+        self.gate_off = model_params.get('gate_off', False)
+        self.gate_multiplier = model_params.get('gate_multiplier', 1.0)
+        
         self.multi_head_combine = nn.Linear(head_num * qkv_dim, embedding_dim)
 
         self.k_nodes = None
@@ -582,6 +583,8 @@ class MTL_Decoder(nn.Module):
         self.k_slots = None
         self.v_slots = None
         self.single_head_key = None
+        self.node_key_for_slot_pointer = None
+        self.slot_node_bias = None
         self.slots = None
 
     def set_kv(self, encoded_nodes, slots=None):
@@ -590,47 +593,42 @@ class MTL_Decoder(nn.Module):
         self.k_nodes = reshape_by_heads(self.Wk_nodes(encoded_nodes), head_num=head_num)
         self.v_nodes = reshape_by_heads(self.Wv_nodes(encoded_nodes), head_num=head_num)
         self.single_head_key = encoded_nodes.transpose(1, 2)
+        self.node_key_for_slot_pointer = self.Wk_node_for_slot(encoded_nodes).transpose(1, 2)
         
         if slots is not None:
             self.slots = slots
             self.k_slots = reshape_by_heads(self.Wk_slots(slots), head_num=head_num)
             self.v_slots = reshape_by_heads(self.Wv_slots(slots), head_num=head_num)
+            scale = math.sqrt(slots.size(-1))
+            self.slot_node_bias = torch.tanh(torch.matmul(slots, encoded_nodes.transpose(1, 2)) / scale).mean(dim=1, keepdim=True)
 
     def forward(self, encoded_last_node, attr, ninf_mask):
         head_num = self.model_params['head_num']
+        sqrt_embedding_dim = self.model_params['sqrt_embedding_dim']
+        logit_clipping = self.model_params['logit_clipping']
 
         input_cat = torch.cat((encoded_last_node, attr), dim=2)
         q_last = reshape_by_heads(self.Wq_last(input_cat), head_num=head_num)
 
-        # Attention to nodes
         out_concat_nodes = multi_head_attention(q_last, self.k_nodes, self.v_nodes, rank3_ninf_mask=ninf_mask)
+        mh_atten_out_nodes = self.multi_head_combine(out_concat_nodes)
+        score_nodes = torch.matmul(mh_atten_out_nodes, self.single_head_key)
 
-        # Attention to slots (if available and gating enabled)
         if self.slots is not None and not self.gate_off:
             out_concat_slots = multi_head_attention(q_last, self.k_slots, self.v_slots)
+            slot_context = self.slot_pointer_proj(out_concat_slots) + encoded_last_node
+            score_slots = torch.matmul(slot_context, self.node_key_for_slot_pointer) + self.slot_node_bias
 
-            # Gating mechanism
-            gate_logit = self.slot_gate(input_cat)
-            gate_weight = torch.sigmoid(gate_logit)
+            gate_weight = self.slot_gate_cap * torch.sigmoid(self.slot_gate(input_cat))
+            if self.gate_multiplier != 1.0:
+                gate_weight = gate_weight * self.gate_multiplier
 
-            # Weighted combination
-            out_concat = gate_weight * out_concat_slots + (1 - gate_weight) * out_concat_nodes
+            score_nodes_scaled = logit_clipping * torch.tanh(score_nodes / sqrt_embedding_dim)
+            score_slots_scaled = logit_clipping * torch.tanh(score_slots / sqrt_embedding_dim)
+            score_combined = gate_weight * score_slots_scaled + (1 - gate_weight) * score_nodes_scaled
+            score_masked = score_combined + ninf_mask
         else:
-            # gate_off: force beta = 0 -> node-attention only
-            out_concat = out_concat_nodes
-
-        # Multi-head combine
-        mh_atten_out = self.multi_head_combine(out_concat)
-
-        # Single-head attention for probability
-        score = torch.matmul(mh_atten_out, self.single_head_key)
-
-        sqrt_embedding_dim = self.model_params['sqrt_embedding_dim']
-        logit_clipping = self.model_params['logit_clipping']
-
-        score_scaled = score / sqrt_embedding_dim
-        score_clipped = logit_clipping * torch.tanh(score_scaled)
-        score_masked = score_clipped + ninf_mask
+            score_masked = logit_clipping * torch.tanh(score_nodes / sqrt_embedding_dim) + ninf_mask
 
         probs = F.softmax(score_masked, dim=2)
 

@@ -110,7 +110,7 @@ if __name__ == "__main__":
     # =========================================================================
     # MODEL PARAMS (MUST MATCH TRAINING CONFIG!)
     # =========================================================================
-    parser.add_argument('--model_type', type=str, default="SlotDiffModel", choices=["MOE_LIGHT_Mixed", "MOE_Mixed", "MTL_Mixed","SINGLE", "MTL", "MOE", "MOE_LIGHT", "SlotDiffModel", "SlotModel", "SlotDiffMOEModel","SHIELD", "MTLKD", "URS"])
+    parser.add_argument('--model_type', type=str, default="SlotDiffModel", choices=["MOE_LIGHT_Mixed", "MOE_Mixed", "MTL_Mixed","SINGLE", "MTL", "MOE", "MOE_LIGHT", "SlotDiffModel", "SlotModel", "SlotDiffMOEModel","SHIELD", "URS"])
     
     # Basic Architecture
     parser.add_argument('--embedding_dim', type=int, default=128)
@@ -218,7 +218,6 @@ if __name__ == "__main__":
                         help="evaluate on default test dataset if None")
     parser.add_argument('--data_dir', type=Path, default=Path(__file__).resolve().parent / 'data',
                         help='shared dataset directory for synthetic evaluation')
-    parser.add_argument('--pomo_chunk_size', type=int, default=8)
     parser.add_argument('--gate_off', action='store_true', default=False,
                         help="Inference only: force slot gate weight beta=0 (node-attention only)")
 
@@ -255,21 +254,6 @@ if __name__ == "__main__":
             parser.error('Slot objectives and slot gating do not apply to URS')
         if Path(args.log_dir) == Path('results/test'):
             args.log_dir = str(Path(args.log_dir) / 'URS')
-    if args.model_type == 'MTLKD':
-        from baselines.mtlkd.evaluation import main as evaluate_mtlkd
-        if args.enable_slot_diffusion or args.gate_off or args.fine_tune_epochs:
-            parser.error('Slot objectives, slot gating, and RL fine-tuning do not apply to MTLKD evaluation')
-        if args.eval_type != 'argmax':
-            parser.error('The integrated MTLKD reporting protocol uses argmax evaluation')
-        if args.pomo_chunk_size < 1 or args.test_episodes < 1 or args.test_batch_size < 1:
-            parser.error('chunk size, episodes, and batch size must be positive')
-        args.log_dir = Path(args.log_dir)
-        if args.log_dir == Path('results/test'):
-            args.log_dir = args.log_dir / 'MTLKD'
-        if args.aug_factor != 1:
-            args.test_batch_size = args.aug_batch_size
-        evaluate_mtlkd(args=args)
-        raise SystemExit(0)
     
     print("=" * 80)
     print("TEST CONFIGURATION:")

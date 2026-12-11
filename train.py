@@ -121,14 +121,14 @@ if __name__ == "__main__":
     # =========================================================================
     # MODEL PARAMS
     # =========================================================================
-    parser.add_argument('--model_type', type=str, default="SlotDiffModel", choices=["MOE_LIGHT_Mixed", "MOE_Mixed", "MTL_Mixed","SINGLE", "MTL", "MOE", "MOE_LIGHT", "SlotDiffModel", "SlotModel", "SlotDiffMOEModel", "SHIELD", "MTLKD", "URS"])    
+    parser.add_argument('--model_type', type=str, default="SlotDiffModel", choices=["MOE_LIGHT_Mixed", "MOE_Mixed", "MTL_Mixed","SINGLE", "MTL", "MOE", "MOE_LIGHT", "SlotDiffModel", "SlotModel", "SlotDiffMOEModel", "SHIELD", "URS"])    
     # Basic Architecture
     parser.add_argument('--embedding_dim', type=int, default=128)
     parser.add_argument('--sqrt_embedding_dim', type=float, default=128**(1/2))
     parser.add_argument('--encoder_layer_num', type=int, default=None,
-                        help="encoder layers (default: MTLKD 1, URS 12, other models 6)")
+                        help="encoder layers (default: URS 12, other models 6)")
     parser.add_argument('--decoder_layer_num', type=int, default=None,
-                        help="decoder layers (default: 6 for MTLKD, 1 for other models)")
+                        help="decoder layers (default: 1)")
     parser.add_argument('--qkv_dim', type=int, default=16)
     parser.add_argument('--head_num', type=int, default=8)
     parser.add_argument('--logit_clipping', type=float, default=None,
@@ -237,7 +237,7 @@ if __name__ == "__main__":
     # TRAINER PARAMS
     # =========================================================================
     parser.add_argument('--epochs', type=int, default=None,
-                        help="final training epoch (default: 900 for MTLKD, 500 for URS, 5000 otherwise)")
+                        help="final training epoch (default: 500 for URS, 5000 otherwise)")
     parser.add_argument('--train_episodes', type=int, default=10000 * 2, 
                         help="the num. of training instances per epoch")
     parser.add_argument('--train_batch_size', type=int, default=128)
@@ -249,13 +249,6 @@ if __name__ == "__main__":
     parser.add_argument('--model_save_interval', type=int, default=100)
     parser.add_argument('--checkpoint', type=str, default=None, 
                         help="resume training")
-    parser.add_argument('--teacher_dir', type=Path,
-                        default=Path(__file__).resolve().parent / 'pretrained' / 'mtlkd')
-    parser.add_argument('--teacher_size', type=int, default=100)
-    parser.add_argument('--no_download_teachers', action='store_true',
-                        help='require cached MTLKD teachers instead of downloading missing ones')
-    parser.add_argument('--pomo_chunk_size', type=int, default=8,
-                        help='MTLKD trajectories per chunk; gradients accumulate across chunks')
     
     # =========================================================================
     # DUAL-TASK: LOSS WEIGHTS (NEW!)
@@ -282,9 +275,9 @@ if __name__ == "__main__":
     # =========================================================================
     args = parser.parse_args()
     if args.epochs is None:
-        args.epochs = {'MTLKD': 900, 'URS': 500}.get(args.model_type, 5000)
+        args.epochs = 500 if args.model_type == 'URS' else 5000
     if args.encoder_layer_num is None:
-        args.encoder_layer_num = {'MTLKD': 1, 'URS': 12}.get(args.model_type, 6)
+        args.encoder_layer_num = 12 if args.model_type == 'URS' else 6
     if args.logit_clipping is None:
         args.logit_clipping = 50 if args.model_type == 'URS' else 10
     if args.optimizer_type is None:
@@ -292,9 +285,9 @@ if __name__ == "__main__":
     if args.milestones is None:
         args.milestones = [451] if args.model_type == 'URS' else [4501]
     if args.norm is None:
-        args.norm = 'none' if args.model_type == 'MTLKD' else 'instance'
+        args.norm = 'instance'
     if args.decoder_layer_num is None:
-        args.decoder_layer_num = 6 if args.model_type == 'MTLKD' else 1
+        args.decoder_layer_num = 1
     if args.model_type == 'URS':
         if args.enable_slot_diffusion or args.enable_slot_reconstruction:
             parser.error('Slot auxiliary objectives do not apply to URS')
@@ -303,25 +296,6 @@ if __name__ == "__main__":
         args.lambda_diffusion = args.lambda_recon = args.lambda_contrastive = 0.0
         if Path(args.log_dir) == Path('results'):
             args.log_dir = str(Path(args.log_dir) / 'URS')
-    if args.model_type == 'MTLKD':
-        from baselines.mtlkd.training import main as train_mtlkd
-        from baselines.mtlkd.protocol import TRAIN_PROBLEMS
-        if args.problem != 'Train_ALL' and args.problem not in TRAIN_PROBLEMS:
-            parser.error('MTLKD training requires Train_ALL or one of its six teacher tasks')
-        if args.enable_slot_diffusion or args.enable_slot_reconstruction:
-            parser.error('Slot auxiliary objectives do not apply to MTLKD')
-        if args.encoder_layer_num != 1 or args.norm != 'none':
-            parser.error('The upstream MTLKD architecture uses one encoder layer and --norm none')
-        if args.optimizer_type != 'Adam':
-            parser.error('The integrated MTLKD protocol uses Adam')
-        if args.epochs < 1 or args.train_episodes < 1 or args.train_batch_size < 1 or args.pomo_chunk_size < 1:
-            parser.error('epochs, episodes, batch size, and chunk size must be positive')
-        args.log_dir = Path(args.log_dir)
-        if args.log_dir == Path('results'):
-            args.log_dir = args.log_dir / 'MTLKD'
-        args.log_interval = args.log_interval or 10
-        train_mtlkd(args=args)
-        raise SystemExit(0)
     
     # Print configuration
     print("=" * 80)

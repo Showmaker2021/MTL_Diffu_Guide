@@ -1,122 +1,16 @@
-## MTL Diffu Guide
+# MTL Diffu Guide
 
-SlotDiff, MTL-KD, and URS run from this repository with the same dependencies,
-training generators, environments, and test datasets:
+Neural solvers for Multi-Task Vehicle Routing Problems (VRP) with **Slot Attention**, **Dual-Pointer Decoder**, **Slot Diffusion**, and optional **Mixture-of-Experts (MoE)** on top of POMO/MVMoE.
 
-```bash
-# Main method (5000 epochs by default)
-python train.py --model_type SlotDiffModel --enable_slot_diffusion --gpu_id 0
+- **Training tasks (`Train_ALL`)**: 6 VRP variants (`CVRP`, `OVRP`, `VRPB`, `VRPL`, `VRPTW`, `OVRPTW`).
+- **Evaluation tasks (`ALL`)**: 16 VRP variants (the 6 above plus `OVRPB`, `OVRPL`, `VRPBL`, `VRPBTW`, `VRPLTW`, `OVRPBL`, `OVRPBTW`, `OVRPLTW`, `VRPBLTW`, `OVRPBLTW`).
+- **Datasets (`data/`)**: synthetic `.pkl` datasets and reference solver solutions for the 16 VRP variants.
 
-# Integrated MTL-KD baseline (900 epochs, as in the original launcher)
-python train.py --model_type MTLKD --gpu_id 0
+---
 
-# Integrated URS generalist baseline (500 epochs, as in the original launcher)
-python train.py --model_type URS --gpu_id 0
+## 1. Setup
 
-# Evaluate the corresponding trained checkpoint on all 16 variants
-python test.py --model_type MTLKD --gpu_id 0 \
-  --checkpoint results/MTLKD/<run>/epoch-900.pt
-```
-
-The baseline code is vendored in [baselines/mtlkd](baselines/mtlkd/README.md).
-There is no submodule or separate upstream checkout to install. Its six frozen
-teacher checkpoints (about 87 MiB) download automatically on first training use,
-from a pinned commit with checksum verification, into ignored `pretrained/mtlkd/`.
-To prepare them separately: `python -m baselines.mtlkd.assets`.
-Evaluation uses this repository's `data/` and the shared reference costs;
-training generates fresh instances through the same root `envs/` as SlotDiff.
-The [URS integration](baselines/urs/README.md) uses the same root Trainer and
-Tester with the original URS model and AdamW optimizer. It needs no pretrained
-weights or upstream dataset. Its 500-epoch default and smaller adapted total
-instance budget are documented there; `--epochs` overrides remain available.
-
-This repository contains neural solvers for multiple Vehicle Routing Problem (VRP) variants, with a focus on a slot-enhanced Mixture-of-Experts policy model:
-
-- `SlotDiffMOEModel`: MoE policy + Slot Attention + optional Slot Diffusion auxiliary objective
-- Additional baselines and ablations in `models/` and `baselines/`
-
-The main training and evaluation entry points are:
-
-- `train.py`
-- `test.py`
-
-## 1. Model Architecture (SlotDiffMOEModel)
-
-Implementation: `models/SlotDiffMOEModel.py`
-
-### 1.1 High-level pipeline
-
-1. Input features per customer node:
-	 - `(x, y, demand, tw_start, tw_end)`
-	 - Depot uses `(x, y)`
-2. `MTL_Encoder` embeds depot + nodes into latent tokens.
-3. `SlotAttentionModule` extracts `K` latent slots (global structure tokens).
-4. Encoder layers process node tokens, and deeper layers use slot cross-attention.
-5. `MTL_Decoder` performs a dual-pointer decision:
-	 - Node pointer (local state driven)
-	 - Slot pointer (global structure driven)
-	 - Score-level gated fusion chooses the next node probabilities.
-6. Training uses REINFORCE (POMO rollout) + optional auxiliary losses.
-
-### 1.2 Core components
-
-#### A) Slot Attention branch
-
-- `SlotAttentionModule` initializes trainable slot priors (`mu`, `log_sigma`), samples slots, then refines them with `IterativeAttention` for `slot_iter_num` steps.
-- The final attention map and slots are cached for auxiliary objectives and analysis.
-
-#### B) Enhanced encoder with slot integration
-
-- `EnhancedEncoderLayer` has standard self-attention.
-- In later encoder layers, it also performs cross-attention from node tokens to slot tokens.
-- Feed-forward block can be either:
-	- Standard MLP (`FeedForward`), or
-	- MoE (`MoE`) depending on `num_experts` and `expert_loc`.
-
-#### C) Dual-pointer decoder (key idea)
-
-`MTL_Decoder` computes two score tensors over candidate nodes:
-
-- `score_nodes`: from node-context pointer (local decision signal)
-- `score_slots`: from slot-context pointer (global structural signal)
-
-Then it uses a capped gate:
-
-- `gate = 0.3 * sigmoid(slot_gate(...))`
-- Final score (before mask):
-
-	`score = gate * score_slots + (1 - gate) * score_nodes`
-
-Masking is applied once after fusion to avoid numerical issues with `-inf` combinations.
-
-### 1.3 Training objectives
-
-In `Trainer.py`, total loss is:
-
-`L_total = L_RL + lambda_diffusion * L_diffusion + lambda_recon * L_recon + lambda_contrastive * L_contrastive + L_aux`
-
-Where:
-
-- `L_RL`: REINFORCE loss from POMO rollout
-- `L_diffusion`: denoising loss from `LDMDenoiser` on node feature noise prediction
-- `L_recon`: optional legacy slot reconstruction loss
-- `L_contrastive`: slot diversity regularization
-- `L_aux`: auxiliary MoE load-balancing loss (if model exposes `aux_loss`)
-
-If `--enable_slot_diffusion` is not set, diffusion branch is disabled.
-
-## 2. Supported problem modes
-
-From `utils.get_env`:
-
-- Training multi-task set: `Train_ALL` = `CVRP, OVRP, VRPB, VRPL, VRPTW, OVRPTW`
-- Testing all set: `ALL` includes 16 VRP variants.
-
-## 3. Setup
-
-### 3.1 Environment
-
-Use Python 3.10+ (recommended) and install dependencies:
+Python 3.10+ is recommended. Install PyTorch suitable for your CUDA version, then install dependencies:
 
 ```bash
 python -m venv .venv
@@ -125,151 +19,180 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Note:
+Use `--gpu_id 0` on a single-GPU machine or `--no_cuda` for CPU runs.
 
-- `requirements.txt` accepts PyTorch 2.7 or newer and includes the dependencies for both methods.
-- Install a PyTorch build suitable for your hardware first if you need a particular CUDA version.
-- Use `--gpu_id 0` on a single-GPU machine; `--no_cuda` supports small CPU checks.
+---
 
-### 3.2 Data
+## 2. Training Commands
 
-Datasets are expected under `data/` (already present in this workspace).
+Checkpoints (`epoch-<N>.pt`), `config.json`, and `train_log.csv` are saved under `results/<timestamp>/` (or `results/URS/<timestamp>/` for URS).
 
-## 4. How to Train
-
-### 4.1 Recommended SlotDiff-MoE training command
+### 2.1 SlotDiffModel (POMO + Slot Attention + Dual-Pointer + Slot Diffusion)
 
 ```bash
 python train.py \
-	--model_type SlotDiffMOEModel \
-	--problem Train_ALL \
-	--problem_size 50 \
-	--pomo_size 50 \
-	--embedding_dim 128 \
-	--encoder_layer_num 6 \
-	--qkv_dim 16 \
-	--head_num 8 \
-	--ff_hidden_dim 512 \
-	--num_experts 4 \
-	--topk 2 \
-	--expert_loc Enc0 Enc1 Enc2 Enc3 Enc4 Enc5 Dec \
-	--routing_level node \
-	--routing_method input_choice \
-	--slot_num 16 \
-	--slot_iter_num 3 \
-	--enable_slot_diffusion \
-	--max_timesteps 1000 \
-	--denoiser_heads 4 \
-	--denoiser_layers 2 \
-	--lambda_diffusion 0.1 \
-	--lambda_contrastive 0.01 \
-	--epochs 5000 \
-	--train_episodes 20000 \
-	--train_batch_size 128 \
-	--gpu_id 0
+  --model_type SlotDiffModel \
+  --problem Train_ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --max_timesteps 1000 \
+  --denoiser_heads 4 \
+  --denoiser_layers 2 \
+  --lambda_diffusion 0.1 \
+  --lambda_contrastive 0.01 \
+  --epochs 5000 \
+  --train_episodes 20000 \
+  --train_batch_size 128 \
+  --gpu_id 0
 ```
 
-Outputs:
-
-- Logs/checkpoints are created under `results/<timestamp>/`
-- Model checkpoints are saved as `epoch-<N>.pt`
-- Training metrics are saved to `train_log.csv`
-
-### 4.2 Resume training
+### 2.2 SlotDiffMOEModel (MVMoE + Slot Attention + Dual-Pointer + Slot Diffusion)
 
 ```bash
 python train.py \
-	--model_type SlotDiffMOEModel \
-	--problem Train_ALL \
-	--checkpoint results/<timestamp>/epoch-1000.pt
+  --model_type SlotDiffMOEModel \
+  --problem Train_ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --num_experts 4 \
+  --topk 2 \
+  --expert_loc Enc0 Enc1 Enc2 Enc3 Enc4 Enc5 Dec \
+  --routing_level node \
+  --routing_method input_choice \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --max_timesteps 1000 \
+  --denoiser_heads 4 \
+  --denoiser_layers 2 \
+  --lambda_diffusion 0.1 \
+  --lambda_contrastive 0.01 \
+  --epochs 5000 \
+  --train_episodes 20000 \
+  --train_batch_size 128 \
+  --gpu_id 0
 ```
 
-## 5. How to Test
+### 2.3 Baselines
 
-### 5.1 Evaluate checkpoint on all problem variants
+#### MTL (POMO Multi-Task)
+```bash
+python train.py --model_type MTL --problem Train_ALL --epochs 5000 --gpu_id 0
+```
+
+#### MOE / MOE_LIGHT (MVMoE)
+```bash
+python train.py \
+  --model_type MOE \
+  --problem Train_ALL \
+  --num_experts 4 \
+  --topk 2 \
+  --expert_loc Enc0 Enc1 Enc2 Enc3 Enc4 Enc5 Dec \
+  --routing_level node \
+  --routing_method input_choice \
+  --epochs 5000 \
+  --gpu_id 0
+```
+
+#### SHIELD
+```bash
+python train.py --model_type SHIELD --problem Train_ALL --epochs 5000 --gpu_id 0
+```
+
+#### URS (500 epochs, AdamW by default)
+```bash
+python train.py --model_type URS --problem Train_ALL --gpu_id 0
+```
+
+### 2.4 Resume Training
+
+```bash
+python train.py \
+  --model_type SlotDiffMOEModel \
+  --problem Train_ALL \
+  --enable_slot_diffusion \
+  --checkpoint results/<timestamp>/epoch-1000.pt \
+  --gpu_id 0
+```
+
+---
+
+## 3. Evaluation Commands
+
+Test results are saved to `results/test/<timestamp>/test_results_<PROBLEM>.csv` (or `results/test/URS/<timestamp>/` for URS).
+
+> **Important:** Keep architecture flags (`--model_type`, `--embedding_dim`, `--encoder_layer_num`, `--slot_num`, `--slot_iter_num`, `--enable_slot_diffusion`, MoE flags, etc.) consistent with the training run.
+
+### 3.1 Evaluate SlotDiffModel on all 16 variants
 
 ```bash
 python test.py \
-	--model_type SlotDiffMOEModel \
-	--problem ALL \
-	--problem_size 50 \
-	--pomo_size 50 \
-	--checkpoint results/<timestamp>/epoch-5000.pt \
-	--slot_num 32 \
-	--slot_iter_num 3 \
-	--enable_slot_diffusion \
-	--max_timesteps 1000 \
-	--denoiser_heads 4 \
-	--denoiser_layers 2 \
-	--test_episodes 1000 \
-	--test_batch_size 100 \
-	--aug_factor 8 \
-	--gpu_id 0
+  --model_type SlotDiffModel \
+  --problem ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --checkpoint results/<timestamp>/epoch-5000.pt \
+  --test_episodes 1000 \
+  --test_batch_size 100 \
+  --aug_factor 8 \
+  --gpu_id 0
 ```
 
-### 5.2 Evaluate one problem only
+### 3.2 Evaluate SlotDiffMOEModel on all 16 variants
 
 ```bash
 python test.py \
-	--model_type SlotDiffMOEModel \
-	--problem CVRP \
-	--problem_size 50 \
-	--checkpoint results/<timestamp>/epoch-5000.pt \
-	--slot_num 32 \
-	--slot_iter_num 3 \
-	--enable_slot_diffusion
+  --model_type SlotDiffMOEModel \
+  --problem ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --num_experts 4 \
+  --topk 2 \
+  --expert_loc Enc0 Enc1 Enc2 Enc3 Enc4 Enc5 Dec \
+  --routing_level node \
+  --routing_method input_choice \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --checkpoint results/<timestamp>/epoch-5000.pt \
+  --test_episodes 1000 \
+  --test_batch_size 100 \
+  --aug_factor 8 \
+  --gpu_id 0
 ```
 
-### 5.3 Evaluate benchmark instance folder/file
-
-You can point `--test_set_path` to:
-
-- a directory of `.vrp` files (CVRPLIB style), or
-- a directory/file of `.txt` benchmark instances (e.g., Solomon VRPTW).
-
-Example:
+### 3.3 Evaluate Baselines (MTL / MOE / SHIELD / URS)
 
 ```bash
-python test.py \
-	--model_type SlotDiffMOEModel \
-	--problem CVRP \
-	--checkpoint results/<timestamp>/epoch-5000.pt \
-	--test_set_path data/CVRP-LIB \
-	--slot_num 32 \
-	--slot_iter_num 3 \
-	--enable_slot_diffusion
+# MTL
+python test.py --model_type MTL --problem ALL --checkpoint results/<timestamp>/epoch-5000.pt --gpu_id 0
+
+# MOE
+python test.py --model_type MOE --problem ALL --num_experts 4 --topk 2 --checkpoint results/<timestamp>/epoch-5000.pt --gpu_id 0
+
+# SHIELD
+python test.py --model_type SHIELD --problem ALL --checkpoint results/<timestamp>/epoch-5000.pt --gpu_id 0
+
+# URS
+python test.py --model_type URS --problem ALL --checkpoint results/URS/<timestamp>/epoch-500.pt --gpu_id 0
 ```
 
-Test outputs:
+To test on a single problem variant, replace `--problem ALL` with e.g. `--problem CVRP`.
 
-- CSV summaries are written to `results/test/<timestamp>/test_results_<PROBLEM>.csv`
+---
 
-## 6. Important configuration compatibility rules
+## 4. Repository Structure
 
-When running `test.py`, keep architecture flags consistent with the checkpoint:
-
-- `--model_type`
-- `--embedding_dim`, `--encoder_layer_num`, `--qkv_dim`, `--head_num`, `--ff_hidden_dim`
-- MoE settings (`--num_experts`, `--topk`, `--expert_loc`, routing)
-- Slot settings (`--slot_num`, `--slot_iter_num`)
-- Diffusion settings (`--enable_slot_diffusion`, `--max_timesteps`, `--denoiser_heads`, `--denoiser_layers`)
-
-Mismatch can cause state-dict loading errors or degraded quality.
-
-## 7. Quick file map
-
-- `models/SlotDiffMOEModel.py`: SlotDiff-MoE architecture
-- `Trainer.py`: training loop and total loss composition
-- `Tester.py`: evaluation loop, benchmark solvers, CSV export
-- `utils.py`: model/env factory and helper utilities
-- `data/`: VRP datasets and benchmark instances
-
-## 8. Minimal quickstart
-
-```bash
-# Train
-python train.py --model_type SlotDiffMOEModel --problem Train_ALL --enable_slot_diffusion
-
-# Test
-python test.py --model_type SlotDiffMOEModel --problem ALL --checkpoint results/<timestamp>/epoch-5000.pt --enable_slot_diffusion
-```
+- `train.py` / `Trainer.py`: training entry point and multi-task RL + auxiliary loss loop
+- `test.py` / `Tester.py`: evaluation entry point and CSV result export
+- `models/`: `SlotDiffModel.py`, `SlotDiffMOEModel.py`, `SlotModel.py`, `MTLModel.py`, `MOEModel.py`, `SHIELDModel.py`, `URSModel.py`, etc.
+- `envs/`: PyTorch environments for all 16 VRP variants
+- `baselines/`: `urs/` model implementation and classical solvers (`HGS_baseline.py`, `HGS_pyvrp_baseline.py`, `LKH_baseline.py`, `OR-Tools_baseline.py`)
+- `data/`: synthetic `.pkl` datasets and optimal/reference solutions for the 16 VRP variants
+- `utils.py` / `generate_data.py`: environment/model factories and dataset generation

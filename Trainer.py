@@ -7,7 +7,6 @@ from torch.optim.lr_scheduler import MultiStepLR as Scheduler
 import csv
 
 from utils import *
-from checkpointing import capture_rng_state, restore_training_state
 
 
 class Trainer:
@@ -56,7 +55,10 @@ class Trainer:
             checkpoint = torch.load(checkpoint_fullname, map_location=self.device, weights_only=False)
             self.model.load_state_dict(checkpoint['model_state_dict'], strict=True)
             self.start_epoch = 1 + checkpoint['epoch']
-            restore_training_state(checkpoint, self.optimizer, self.scheduler)
+            if 'optimizer_state_dict' in checkpoint:
+                self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+            if 'scheduler_state_dict' in checkpoint:
+                self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
             print(">> Checkpoint (Epoch: {}) Loaded!".format(checkpoint['epoch']))
 
         # utility
@@ -92,7 +94,6 @@ class Trainer:
                     'model_state_dict': self.model.state_dict(),
                     'optimizer_state_dict': self.optimizer.state_dict(),
                     'scheduler_state_dict': self.scheduler.state_dict(),
-                    'rng_state': capture_rng_state(),
                     'result_log': self.result_log
                 }
                 torch.save(checkpoint_dict, '{}/epoch-{}.pt'.format(self.log_path, epoch))
