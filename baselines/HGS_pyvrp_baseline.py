@@ -6,7 +6,7 @@ from datetime import timedelta
 from pyvrp import Model, read
 from pyvrp.stop import MaxIterations
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, "..")  # for utils
+sys.path.insert(0, "..")
 from utils import check_extension, load_dataset, save_dataset, run_all_in_pool
 
 
@@ -19,7 +19,6 @@ def solve_hgs_log(directory, name, depot, loc, demand, capacity, service_time=No
     log_filename = os.path.join(directory, "{}.hgs.log".format(name))
 
     try:
-        # May have already been run
         if os.path.isfile(output_filename) and not disable_cache:
             tour, duration = load_dataset(output_filename)
         else:
@@ -28,7 +27,6 @@ def solve_hgs_log(directory, name, depot, loc, demand, capacity, service_time=No
 
             with open(log_filename, 'w') as f:
                 start = time.time()
-                # call hgs by PyVRP, with its default setting (i.e., -it=20000)
                 INSTANCE = read(problem_filename, round_func="round")
                 model = Model.from_data(INSTANCE)
                 result = model.solve(stop=MaxIterations(max_iteration), seed=seed)
@@ -70,7 +68,7 @@ def read_hgs_vrplib(filename, n):
                 tour.extend(map(int, l[1].split()))
                 num_routes += 1
 
-    tour = np.array(tour).astype(int)  # depot is 0 and other nodes start with 1 in HGS format
+    tour = np.array(tour).astype(int)
     assert len(tour) - num_routes == np.max(tour) == n
 
     return tour[1:].tolist()
@@ -79,12 +77,9 @@ def read_hgs_vrplib(filename, n):
 def write_vrplib(filename, depot, loc, demand, capacity, service_time=None, tw_start=None, tw_end=None,
                  grid_size=1, scale=100000, name="Instance", problem="CVRP"):
 
-    # scale = 100000  # EAS uses 1000, while AM uses 100000
     to_int = lambda x: int(x / grid_size * scale + 0.5)
 
     with open(filename, 'w') as f:
-        # 1. file head
-        # Note: 'VEHICLES' cannot >= 'DIMENSION', simply set VEHICLES = len(loc) is fine in HGS.
         if problem in ["CVRP"]:
             f.write("\n".join([
                 "{} : {}".format(k, v)
@@ -114,33 +109,29 @@ def write_vrplib(filename, depot, loc, demand, capacity, service_time=None, tw_s
         else:
             raise NotImplementedError
 
-        # 2. coordinates
         f.write("\n")
         f.write("NODE_COORD_SECTION\n")
         f.write("\n".join([
-            "{}\t{}\t{}".format(i + 1, to_int(x), to_int(y))  # VRPlib does not take floats
+            "{}\t{}\t{}".format(i + 1, to_int(x), to_int(y))
             for i, (x, y) in enumerate([depot] + loc)
         ]))
 
-        # 3. demand
         f.write("\n")
         backhauls = [i+1 for i, d in enumerate(demand) if d < 0]
         f.write("DEMAND_SECTION\n")
         f.write("\n".join([
-            "{}\t{}".format(i + 1, abs(int(d)))  # convert to int for lkh3, otherwise "DEMAND_SECTION: Node number out of range: 0"
+            "{}\t{}".format(i + 1, abs(int(d)))
             for i, d in enumerate([0] + demand)
         ]))
 
-        # 4. optional: time window
         if problem in ["CVRPTW"]:
             f.write("\n")
             f.write("TIME_WINDOW_SECTION\n")
             f.write("\n".join([
                 "{}\t{}\t{}".format(i + 1, to_int(e), to_int(l))
-                for i, (e, l) in enumerate(zip([0]+tw_start, [3]+tw_end))  # hardcoded: tw for depot: [0., 3.]
+                for i, (e, l) in enumerate(zip([0]+tw_start, [3]+tw_end))
             ]))
 
-        # 6. file tail
         f.write("\n")
         f.write("DEPOT_SECTION\n")
         f.write("1\n")
@@ -194,7 +185,7 @@ if __name__ == "__main__":
             else:
                 raise NotImplementedError
 
-            depot = depot[0] if len(depot) == 1 else depot  # if depot: [[x, y]] -> [x, y]
+            depot = depot[0] if len(depot) == 1 else depot
             grid_size = 1
             if len(args) > 0:
                 depot_types, customer_types, grid_size = args
@@ -212,13 +203,12 @@ if __name__ == "__main__":
             os.makedirs(target_dir)
 
         dataset = load_dataset(dataset_path)
-        # Note: only processing n items is handled by run_all_in_pool
         results, parallelism = run_all_in_pool(
             run_func,
             target_dir, dataset, opts, use_multiprocessing=use_multiprocessing
         )
 
-        costs, tours, durations = zip(*results)  # Not really costs since they should be negative
+        costs, tours, durations = zip(*results)
         print(">> Solving {} instances within {:.2f}s using HGS".format(opts.n, time.time()-start_t))
         print("Average cost: {} +- {}".format(np.mean(costs), 2 * np.std(costs) / np.sqrt(len(costs))))
         print("Average serial duration: {} +- {}".format(np.mean(durations), 2 * np.std(durations) / np.sqrt(len(durations))))
@@ -226,6 +216,6 @@ if __name__ == "__main__":
         print("Calculated total duration: {}".format(timedelta(seconds=int(np.sum(durations) / parallelism))))
 
         results = [(i[0], i[1]) for i in results]
-        save_dataset(results, out_file)  # [(obj, route), ...]
+        save_dataset(results, out_file)
 
         os.system("rm -rf {}".format(target_dir))

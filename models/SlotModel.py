@@ -5,15 +5,11 @@ import torch.nn.functional as F
 __all__ = ['SlotModel']
 
 
-# =========================================================================
-# SLOT ATTENTION MODULES
-# =========================================================================
-
 class IterativeAttention(nn.Module):
     def __init__(self, embedding_dim, slot_dim, head_num, qkv_dim):
         super().__init__()
         self.scale = qkv_dim ** -0.5
-        
+
         self.Wq = nn.Linear(slot_dim, head_num * qkv_dim, bias=False)
         self.Wk = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
@@ -21,10 +17,10 @@ class IterativeAttention(nn.Module):
 
         self.gru = nn.GRUCell(slot_dim, slot_dim)
         self.norm = nn.LayerNorm(slot_dim)
-        
+
         self.head_num = head_num
         self.qkv_dim = qkv_dim
-        
+
     def forward(self, slot_features, node_features, return_attention=False):
         B, N, D_emb = node_features.shape
         K_total, D_slot = slot_features.shape
@@ -58,31 +54,31 @@ class SlotAttentionModule(nn.Module):
         slot_num = model_params.get('slot_num', 16)
         head_num = model_params['head_num']
         qkv_dim = model_params['qkv_dim']
-        
+
         self.slot_num = slot_num
         self.iter_num = model_params.get('slot_iter_num', 3)
         self.embedding_dim = embedding_dim
-        
+
         self.slots_mu = nn.Parameter(torch.randn(1, 1, embedding_dim))
         self.slots_log_sigma = nn.Parameter(torch.randn(1, 1, embedding_dim))
-        
+
         self.iterative_attention = IterativeAttention(embedding_dim, embedding_dim, head_num, qkv_dim)
-        
+
         self.last_slots = None
         self.last_attention = None
 
     def forward(self, node_features):
         B, N, D = node_features.shape
-        
+
         mu = self.slots_mu.expand(B, self.slot_num, D)
         log_sigma = self.slots_log_sigma.expand(B, self.slot_num, D)
         sigma = torch.exp(log_sigma)
-        
+
         eps = torch.randn_like(mu)
         initial_slots = mu + sigma * eps
-        
+
         slots = initial_slots.reshape(B * self.slot_num, D)
-        
+
         attention_maps = []
         for i in range(self.iter_num):
             if i == self.iter_num - 1:
@@ -90,18 +86,14 @@ class SlotAttentionModule(nn.Module):
                 attention_maps.append(attn)
             else:
                 slots = self.iterative_attention(slots, node_features, return_attention=False)
-        
+
         slots_out = slots.reshape(B, self.slot_num, D)
-        
+
         self.last_slots = slots_out
         self.last_attention = attention_maps[-1] if attention_maps else None
 
         return slots_out
 
-
-# =========================================================================
-# SLOT MODEL
-# =========================================================================
 
 class SlotModel(nn.Module):
     def __init__(self, **model_params):
@@ -112,7 +104,7 @@ class SlotModel(nn.Module):
 
         self.encoder = MTL_Encoder(**model_params)
         self.decoder = MTL_Decoder(**model_params)
-        
+
         self.enable_reconstruction = model_params.get('enable_slot_reconstruction', False)
         if self.enable_reconstruction:
             self.reconstruction_head = nn.Sequential(
@@ -120,7 +112,7 @@ class SlotModel(nn.Module):
                 nn.ReLU(),
                 nn.Linear(256, 5)
             )
-        
+
         self.encoded_nodes = None
         self.slots = None
         self.device = torch.device('cuda', torch.cuda.current_device()) if 'device' not in model_params.keys() else model_params['device']
@@ -131,7 +123,7 @@ class SlotModel(nn.Module):
         node_demand = reset_state.node_demand
         node_tw_start = reset_state.node_tw_start
         node_tw_end = reset_state.node_tw_end
-        
+
         node_xy_demand_tw = torch.cat(
             (node_xy, node_demand[:, :, None], 
              node_tw_start[:, :, None], node_tw_end[:, :, None]), 
@@ -140,7 +132,7 @@ class SlotModel(nn.Module):
 
         self.encoded_nodes = self.encoder(depot_xy, node_xy_demand_tw)
         self.slots = self.encoder.slot_attention_module.last_slots
-        
+
         self.decoder.set_kv(self.encoded_nodes, slots=self.slots)
 
     def set_eval_type(self, eval_type):
@@ -165,9 +157,9 @@ class SlotModel(nn.Module):
                  state.length[:, :, None], state.open[:, :, None]), 
                 dim=2
             )
-            
+
             probs = self.decoder(encoded_last_node, attr, ninf_mask=state.ninf_mask)
-            
+
             if selected is None:
                 while True:
                     if self.training or self.eval_type == 'softmax':
@@ -179,7 +171,7 @@ class SlotModel(nn.Module):
                             exit(0)
                     else:
                         selected = probs.argmax(dim=2)
-                    
+
                     prob = probs[state.BATCH_IDX, state.POMO_IDX, selected].reshape(batch_size, pomo_size)
                     if (prob != 0).all():
                         break
@@ -187,50 +179,50 @@ class SlotModel(nn.Module):
                 prob = probs[state.BATCH_IDX, state.POMO_IDX, selected].reshape(batch_size, pomo_size)
 
         return selected, prob
-    
+
     def compute_slot_reconstruction_loss(self, reset_state):
         if not self.enable_reconstruction or self.slots is None:
             return torch.tensor(0.0, device=self.device)
-        
+
         node_xy = reset_state.node_xy
         node_demand = reset_state.node_demand
         node_tw_start = reset_state.node_tw_start
         node_tw_end = reset_state.node_tw_end
-        
+
         original_features = torch.cat(
             (node_xy, node_demand[:, :, None],
              node_tw_start[:, :, None], node_tw_end[:, :, None]),
             dim=2
         )
-        
+
         attention = self.encoder.slot_attention_module.last_attention
         attention_customers = attention[:, :, 1:]
-        
+
         slot_predictions = self.reconstruction_head(self.slots)
-        
+
         reconstructed_features = torch.einsum(
             'bkn,bkf->bnf',
             attention_customers,
             slot_predictions
         )
-        
+
         recon_loss = F.mse_loss(reconstructed_features, original_features)
-        
+
         return recon_loss
-    
+
     def compute_slot_contrastive_loss(self):
         if self.slots is None:
             return torch.tensor(0.0, device=self.device)
-        
+
         slots_norm = F.normalize(self.slots, dim=-1)
         similarity = torch.bmm(slots_norm, slots_norm.transpose(1, 2))
-        
+
         batch, K, _ = similarity.shape
         mask = torch.eye(K, device=self.device).unsqueeze(0).expand(batch, -1, -1)
         off_diag_sim = similarity * (1 - mask)
-        
+
         contrastive_loss = (off_diag_sim ** 2).sum() / (batch * K * (K - 1))
-        
+
         return contrastive_loss
 
 
@@ -245,10 +237,6 @@ def _get_encoding(encoded_nodes, node_index_to_pick):
     return picked_nodes
 
 
-# =========================================================================
-# ENCODER
-# =========================================================================
-
 class MTL_Encoder(nn.Module):
     def __init__(self, **model_params):
         super().__init__()
@@ -258,10 +246,10 @@ class MTL_Encoder(nn.Module):
 
         self.embedding_depot = nn.Linear(2, embedding_dim)
         self.embedding_node = nn.Linear(5, embedding_dim)
-        
+
         self.slot_attention_module = SlotAttentionModule(**model_params)
         self.slot_to_node_cross_atten = EncoderLayer(**model_params)
-        
+
         self.layers = nn.ModuleList([
             EncoderLayer(**model_params) for _ in range(encoder_layer_num)
         ])
@@ -273,7 +261,7 @@ class MTL_Encoder(nn.Module):
         H_nodes = torch.cat((embedded_depot, embedded_node), dim=1)
         H_slots = self.slot_attention_module(H_nodes)
         H_reconstructed = self.slot_to_node_cross_atten.forward_cross(H_nodes, H_slots)
-        
+
         out = H_reconstructed
         for layer in self.layers:
             out = layer(out)
@@ -321,7 +309,7 @@ class EncoderLayer(nn.Module):
             out3 = input2 + out2
 
         return out3
-    
+
     def forward_cross(self, query_input, kv_input):
         head_num = self.model_params['head_num']
 
@@ -346,10 +334,6 @@ class EncoderLayer(nn.Module):
         return out3
 
 
-# =========================================================================
-# DECODER
-# =========================================================================
-
 class MTL_Decoder(nn.Module):
     def __init__(self, **model_params):
         super().__init__()
@@ -359,10 +343,10 @@ class MTL_Decoder(nn.Module):
         qkv_dim = self.model_params['qkv_dim']
 
         self.Wq_last = nn.Linear(embedding_dim + 4, head_num * qkv_dim, bias=False)
-        
+
         self.Wk_nodes = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv_nodes = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
-        
+
         self.Wk_slots = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv_slots = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
 
@@ -382,7 +366,7 @@ class MTL_Decoder(nn.Module):
         self.k_nodes = reshape_by_heads(self.Wk_nodes(encoded_nodes), head_num=head_num)
         self.v_nodes = reshape_by_heads(self.Wv_nodes(encoded_nodes), head_num=head_num)
         self.single_head_key_nodes = encoded_nodes.transpose(1, 2)
-        
+
         if slots is not None:
             self.slots = slots
             self.k_slots = reshape_by_heads(self.Wk_slots(slots), head_num=head_num)
@@ -399,10 +383,10 @@ class MTL_Decoder(nn.Module):
 
         if self.slots is not None:
             out_concat_slots = multi_head_attention(q_last, self.k_slots, self.v_slots)
-            
+
             gate_logit = self.slot_gate(input_cat)
             gate_weight = torch.sigmoid(gate_logit)
-            
+
             out_concat = gate_weight * out_concat_slots + (1 - gate_weight) * out_concat_nodes
         else:
             out_concat = out_concat_nodes
@@ -423,10 +407,6 @@ class MTL_Decoder(nn.Module):
         return probs
 
 
-# =========================================================================
-# HELPER FUNCTIONS
-# =========================================================================
-
 def reshape_by_heads(qkv, head_num):
     batch_s = qkv.size(0)
     n = qkv.size(1)
@@ -444,7 +424,7 @@ def multi_head_attention(q, k, v, rank2_ninf_mask=None, rank3_ninf_mask=None):
 
     score = torch.matmul(q, k.transpose(2, 3))
     score_scaled = score / torch.sqrt(torch.tensor(key_dim, dtype=torch.float))
-    
+
     if rank2_ninf_mask is not None:
         score_scaled = score_scaled + rank2_ninf_mask[:, None, None, :].expand(batch_s, head_num, n, input_s)
     if rank3_ninf_mask is not None:
@@ -463,7 +443,7 @@ class Add_And_Normalization_Module(nn.Module):
         super().__init__()
         embedding_dim = model_params['embedding_dim']
         self.add = True if 'norm_loc' in model_params.keys() and model_params['norm_loc'] == "norm_last" else False
-        
+
         if model_params["norm"] == "batch":
             self.norm = nn.BatchNorm1d(embedding_dim, affine=True, track_running_stats=True)
         elif model_params["norm"] == "batch_no_track":

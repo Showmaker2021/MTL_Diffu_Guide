@@ -1,3 +1,4 @@
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -5,15 +6,11 @@ import torch.nn.functional as F
 __all__ = ['SlotDiffModel']
 
 
-# =========================================================================
-# SLOT ATTENTION MODULES (PLUG-AND-PLAY)
-# =========================================================================
-
 class IterativeAttention(nn.Module):
     def __init__(self, embedding_dim, slot_dim, head_num, qkv_dim):
         super().__init__()
         self.scale = qkv_dim ** -0.5
-        
+
         self.Wq = nn.Linear(slot_dim, head_num * qkv_dim, bias=False)
         self.Wk = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
@@ -21,10 +18,10 @@ class IterativeAttention(nn.Module):
 
         self.gru = nn.GRUCell(slot_dim, slot_dim)
         self.norm = nn.LayerNorm(slot_dim)
-        
+
         self.head_num = head_num
         self.qkv_dim = qkv_dim
-        
+
     def forward(self, slot_features, node_features, return_attention=False):
         B, N, D_emb = node_features.shape
         K_total, D_slot = slot_features.shape
@@ -58,31 +55,31 @@ class SlotAttentionModule(nn.Module):
         slot_num = model_params.get('slot_num', 16)
         head_num = model_params['head_num']
         qkv_dim = model_params['qkv_dim']
-        
+
         self.slot_num = slot_num
         self.iter_num = model_params.get('slot_iter_num', 3)
         self.embedding_dim = embedding_dim
-        
+
         self.slots_mu = nn.Parameter(torch.randn(1, 1, embedding_dim))
         self.slots_log_sigma = nn.Parameter(torch.randn(1, 1, embedding_dim))
-        
+
         self.iterative_attention = IterativeAttention(embedding_dim, embedding_dim, head_num, qkv_dim)
-        
+
         self.last_slots = None
         self.last_attention = None
 
     def forward(self, node_features):
         B, N, D = node_features.shape
-        
+
         mu = self.slots_mu.expand(B, self.slot_num, D)
         log_sigma = self.slots_log_sigma.expand(B, self.slot_num, D)
         sigma = torch.exp(log_sigma)
-        
+
         eps = torch.randn_like(mu)
         initial_slots = mu + sigma * eps
-        
+
         slots = initial_slots.reshape(B * self.slot_num, D)
-        
+
         attention_maps = []
         for i in range(self.iter_num):
             if i == self.iter_num - 1:
@@ -90,36 +87,29 @@ class SlotAttentionModule(nn.Module):
                 attention_maps.append(attn)
             else:
                 slots = self.iterative_attention(slots, node_features, return_attention=False)
-        
+
         slots_out = slots.reshape(B, self.slot_num, D)
-        
+
         self.last_slots = slots_out
         self.last_attention = attention_maps[-1] if attention_maps else None
 
         return slots_out
 
 
-# =========================================================================
-# LATENT DIFFUSION DENOISER (PLUG-AND-PLAY)
-# =========================================================================
-
 class LDMDenoiser(nn.Module):
     """Denoiser for Slot Diffusion"""
     def __init__(self, feature_dim, slot_dim, denoiser_dim, n_heads=4, n_layers=2, max_timesteps=1000):
         super().__init__()
-        
-        # Input/Output Projections
+
         self.input_projection = nn.Linear(feature_dim, denoiser_dim)
-        
-        # Time Embedding
+
         self.time_embedder = nn.Sequential(
             nn.Linear(denoiser_dim, denoiser_dim),
             nn.SiLU(),
             nn.Linear(denoiser_dim, denoiser_dim)
         )
         self.denoiser_dim = denoiser_dim
-        
-        # Cross-Attention
+
         self.cross_attention = nn.MultiheadAttention(
             embed_dim=denoiser_dim,
             kdim=slot_dim,
@@ -127,10 +117,9 @@ class LDMDenoiser(nn.Module):
             num_heads=n_heads,
             batch_first=True
         )
-        
+
         self.cross_norm = nn.LayerNorm(denoiser_dim)
-        
-        # Transformer Layers
+
         self.transformer_layers = nn.ModuleList([
             nn.TransformerEncoderLayer(
                 d_model=denoiser_dim,
@@ -140,8 +129,7 @@ class LDMDenoiser(nn.Module):
                 norm_first=True
             ) for _ in range(n_layers)
         ])
-        
-        # Output Layer
+
         self.out_layer = nn.Sequential(
             nn.Linear(denoiser_dim, denoiser_dim * 2),
             nn.SiLU(),
@@ -161,41 +149,30 @@ class LDMDenoiser(nn.Module):
 
     def forward(self, z_t, t, slots):
         B, N, D = z_t.shape
-        
-        # Project z_t
+
         z_t_embed = self.input_projection(z_t)
 
-        # Embed timestep
         t_emb_sin = self._get_timestep_embedding(t, self.denoiser_dim)
         t_emb = self.time_embedder(t_emb_sin)
         t_emb = t_emb.unsqueeze(1).expand(-1, N, -1)
-        
-        # Add time
+
         z_t_with_time = z_t_embed + t_emb
-        
-        # Cross-Attention
+
         attn_output, _ = self.cross_attention(
             query=z_t_with_time,
             key=slots,
             value=slots
         )
-        
-        # Residual + Norm
+
         x = self.cross_norm(z_t_with_time + attn_output)
-        
-        # Transformer Layers
+
         for layer in self.transformer_layers:
             x = layer(x)
-            
-        # Predict noise
+
         predicted_noise = self.out_layer(x)
-        
+
         return predicted_noise
 
-
-# =========================================================================
-# ENHANCED ENCODER LAYER (PROGRESSIVE SLOT INTEGRATION)
-# =========================================================================
 
 class EnhancedEncoderLayer(nn.Module):
     """Encoder layer with optional slot cross-attention"""
@@ -205,19 +182,17 @@ class EnhancedEncoderLayer(nn.Module):
         embedding_dim = model_params['embedding_dim']
         head_num = model_params['head_num']
         qkv_dim = model_params['qkv_dim']
-        
-        # Self-Attention
+
         self.Wq = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wk = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.multi_head_combine = nn.Linear(head_num * qkv_dim, embedding_dim)
-        
-        # Cross-Attention with Slots
+
         self.Wq_cross = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wk_cross = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv_cross = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.multi_head_combine_cross = nn.Linear(head_num * qkv_dim, embedding_dim)
-        
+
         self.addAndNormalization1 = Add_And_Normalization_Module(**model_params)
         self.addAndNormalization_cross = Add_And_Normalization_Module(**model_params)
         self.feedForward = FeedForward(**model_params)
@@ -225,18 +200,16 @@ class EnhancedEncoderLayer(nn.Module):
 
     def forward(self, input1, slot_features=None):
         head_num = self.model_params['head_num']
-        
-        # Self-Attention
+
         q = reshape_by_heads(self.Wq(input1), head_num=head_num)
         k = reshape_by_heads(self.Wk(input1), head_num=head_num)
         v = reshape_by_heads(self.Wv(input1), head_num=head_num)
-        
+
         if self.model_params['norm_loc'] == "norm_last":
             out_concat = multi_head_attention(q, k, v)
             multi_head_out = self.multi_head_combine(out_concat)
             out1 = self.addAndNormalization1(input1, multi_head_out)
-            
-            # Cross-Attention with Slots
+
             if slot_features is not None:
                 q_cross = reshape_by_heads(self.Wq_cross(out1), head_num=head_num)
                 k_cross = reshape_by_heads(self.Wk_cross(slot_features), head_num=head_num)
@@ -244,7 +217,7 @@ class EnhancedEncoderLayer(nn.Module):
                 out_concat_cross = multi_head_attention(q_cross, k_cross, v_cross)
                 multi_head_out_cross = self.multi_head_combine_cross(out_concat_cross)
                 out1 = self.addAndNormalization_cross(out1, multi_head_out_cross)
-            
+
             out2 = self.feedForward(out1)
             out3 = self.addAndNormalization2(out1, out2)
         else:
@@ -252,8 +225,7 @@ class EnhancedEncoderLayer(nn.Module):
             out_concat = multi_head_attention(q, k, v)
             multi_head_out = self.multi_head_combine(out_concat)
             input2 = input1 + multi_head_out
-            
-            # Cross-Attention with Slots
+
             if slot_features is not None:
                 q_cross = reshape_by_heads(self.Wq_cross(input2), head_num=head_num)
                 k_cross = reshape_by_heads(self.Wk_cross(slot_features), head_num=head_num)
@@ -261,22 +233,18 @@ class EnhancedEncoderLayer(nn.Module):
                 out_concat_cross = multi_head_attention(q_cross, k_cross, v_cross)
                 multi_head_out_cross = self.multi_head_combine_cross(out_concat_cross)
                 input2 = input2 + multi_head_out_cross
-            
+
             out2 = self.addAndNormalization2(None, input2)
             out2 = self.feedForward(out2)
             out3 = input2 + out2
-        
+
         return out3
 
-
-# =========================================================================
-# MTL MODEL (POMO WITH SLOT DIFFUSION)
-# =========================================================================
 
 class SlotDiffModel(nn.Module):
     """
     POMO Model with Slot Diffusion
-    
+
     Features:
     - Pure POMO architecture (no MOE)
     - Slot Attention for representation learning
@@ -290,17 +258,15 @@ class SlotDiffModel(nn.Module):
         self.eval_type = model_params['eval_type']
         self.problem = model_params['problem']
 
-        # Main components
         self.encoder = MTL_Encoder(**model_params)
         self.decoder = MTL_Decoder(**model_params)
-        
-        # Slot Diffusion components
+
         self.enable_diffusion = model_params.get('enable_slot_diffusion', False)
         if self.enable_diffusion:
             feature_dim = 5
             slot_dim = model_params['embedding_dim']
             denoiser_dim = model_params['embedding_dim']
-            
+
             self.denoiser = LDMDenoiser(
                 feature_dim=feature_dim,
                 slot_dim=slot_dim,
@@ -310,8 +276,9 @@ class SlotDiffModel(nn.Module):
                 max_timesteps=model_params.get('max_timesteps', 1000)
             )
             self.max_timesteps = model_params.get('max_timesteps', 1000)
-        
-        # Legacy reconstruction
+
+        self.diffusion_slot_mode = model_params.get('diffusion_slot_mode', 'normal')
+
         self.enable_reconstruction = model_params.get('enable_slot_reconstruction', False)
         if self.enable_reconstruction:
             self.reconstruction_head = nn.Sequential(
@@ -319,7 +286,7 @@ class SlotDiffModel(nn.Module):
                 nn.ReLU(),
                 nn.Linear(256, 5)
             )
-        
+
         self.encoded_nodes = None
         self.slots = None
         self.original_features = None
@@ -331,23 +298,19 @@ class SlotDiffModel(nn.Module):
         node_demand = reset_state.node_demand
         node_tw_start = reset_state.node_tw_start
         node_tw_end = reset_state.node_tw_end
-        
+
         node_xy_demand_tw = torch.cat(
             (node_xy, node_demand[:, :, None], 
              node_tw_start[:, :, None], node_tw_end[:, :, None]), 
             dim=2
         )
-        
-        # Save for diffusion
+
         self.original_features = node_xy_demand_tw
-        
-        # Encode
+
         self.encoded_nodes = self.encoder(depot_xy, node_xy_demand_tw)
-        
-        # Get slots
+
         self.slots = self.encoder.slot_attention_module.last_slots
-        
-        # Set decoder KV
+
         self.decoder.set_kv(self.encoded_nodes, slots=self.slots)
 
     def set_eval_type(self, eval_type):
@@ -372,9 +335,9 @@ class SlotDiffModel(nn.Module):
                  state.length[:, :, None], state.open[:, :, None]), 
                 dim=2
             )
-            
+
             probs = self.decoder(encoded_last_node, attr, ninf_mask=state.ninf_mask)
-            
+
             if selected is None:
                 while True:
                     if self.training or self.eval_type == 'softmax':
@@ -386,7 +349,7 @@ class SlotDiffModel(nn.Module):
                             exit(0)
                     else:
                         selected = probs.argmax(dim=2)
-                    
+
                     prob = probs[state.BATCH_IDX, state.POMO_IDX, selected].reshape(batch_size, pomo_size)
                     if (prob != 0).all():
                         break
@@ -394,79 +357,90 @@ class SlotDiffModel(nn.Module):
                 prob = probs[state.BATCH_IDX, state.POMO_IDX, selected].reshape(batch_size, pomo_size)
 
         return selected, prob
-    
+
     def compute_slot_diffusion_loss(self):
         """Slot Diffusion Loss"""
         if not self.enable_diffusion or self.slots is None or self.original_features is None:
             return torch.tensor(0.0, device=self.device)
-        
+
         z_0 = self.original_features
         B, N, D = z_0.shape
-        
-        # Sample timesteps
+
         t = torch.randint(0, self.max_timesteps, (B,), device=self.device)
-        
-        # Sample noise
+
         noise = torch.randn_like(z_0)
-        
-        # Add noise
+
         alpha_t = 1.0 - t.float() / self.max_timesteps
         alpha_t = alpha_t.view(B, 1, 1)
         z_t = torch.sqrt(alpha_t) * z_0 + torch.sqrt(1 - alpha_t) * noise
-        
-        # Predict noise
-        predicted_noise = self.denoiser(z_t, t, self.slots)
-        
-        # MSE loss
+
+        slots_for_denoiser = self.slots
+        if self.diffusion_slot_mode == 'stopgrad':
+            slots_for_denoiser = self.slots.detach()
+        elif self.diffusion_slot_mode == 'shuffled':
+            bsize = self.slots.size(0)
+            perm = torch.randperm(bsize, device=self.device)
+            while (perm == torch.arange(bsize, device=self.device)).any():
+                perm = torch.randperm(bsize, device=self.device)
+            slots_for_denoiser = self.slots[perm]
+        elif self.diffusion_slot_mode == 'noisy_slots':
+            sa = self.encoder.slot_attention_module
+            saved_slots, saved_attn = sa.last_slots, sa.last_attention
+            emb_noisy = self.encoder.embedding_node(z_t)
+            slots_for_denoiser = sa(emb_noisy)
+            sa.last_slots, sa.last_attention = saved_slots, saved_attn
+
+        predicted_noise = self.denoiser(z_t, t, slots_for_denoiser)
+
         diffusion_loss = F.mse_loss(predicted_noise, noise)
-        
+
         return diffusion_loss
-    
+
     def compute_slot_reconstruction_loss(self, reset_state):
         """Legacy Reconstruction Loss"""
         if not self.enable_reconstruction or self.slots is None:
             return torch.tensor(0.0, device=self.device)
-        
+
         node_xy = reset_state.node_xy
         node_demand = reset_state.node_demand
         node_tw_start = reset_state.node_tw_start
         node_tw_end = reset_state.node_tw_end
-        
+
         original_features = torch.cat(
             (node_xy, node_demand[:, :, None],
              node_tw_start[:, :, None], node_tw_end[:, :, None]),
             dim=2
         )
-        
+
         attention = self.encoder.slot_attention_module.last_attention
         attention_customers = attention[:, :, 1:]
-        
+
         slot_predictions = self.reconstruction_head(self.slots)
-        
+
         reconstructed_features = torch.einsum(
             'bkn,bkf->bnf',
             attention_customers,
             slot_predictions
         )
-        
+
         recon_loss = F.mse_loss(reconstructed_features, original_features)
-        
+
         return recon_loss
-    
+
     def compute_slot_contrastive_loss(self):
         """Contrastive Loss for slot diversity"""
         if self.slots is None:
             return torch.tensor(0.0, device=self.device)
-        
+
         slots_norm = F.normalize(self.slots, dim=-1)
         similarity = torch.bmm(slots_norm, slots_norm.transpose(1, 2))
-        
+
         batch, K, _ = similarity.shape
         mask = torch.eye(K, device=self.device).unsqueeze(0).expand(batch, -1, -1)
         off_diag_sim = similarity * (1 - mask)
-        
+
         contrastive_loss = (off_diag_sim ** 2).sum() / (batch * K * (K - 1))
-        
+
         return contrastive_loss
 
 
@@ -481,40 +455,30 @@ def _get_encoding(encoded_nodes, node_index_to_pick):
     return picked_nodes
 
 
-# =========================================================================
-# ENCODER WITH PROGRESSIVE SLOT INTEGRATION
-# =========================================================================
-
 class MTL_Encoder(nn.Module):
     def __init__(self, **model_params):
         super().__init__()
         self.model_params = model_params
         embedding_dim = model_params['embedding_dim']
         encoder_layer_num = model_params['encoder_layer_num']
-        
-        # Feature embedding (Pure Linear, no MOE)
+
         self.embedding_depot = nn.Linear(2, embedding_dim)
         self.embedding_node = nn.Linear(5, embedding_dim)
-        
-        # Slot Attention Module
+
         self.slot_attention_module = SlotAttentionModule(**model_params)
-        
-        # Progressive Slot Integration
+
         self.layers = nn.ModuleList([
             EnhancedEncoderLayer(i, **model_params) for i in range(encoder_layer_num)
         ])
 
     def forward(self, depot_xy, node_xy_demand_tw):
-        # Embed features
         embedded_depot = self.embedding_depot(depot_xy)
         embedded_node = self.embedding_node(node_xy_demand_tw)
-        
+
         H_nodes = torch.cat((embedded_depot, embedded_node), dim=1)
-        
-        # Generate slots
+
         H_slots = self.slot_attention_module(H_nodes)
-        
-        # Progressive slot integration (layers 3-5)
+
         out = H_nodes
         for i, layer in enumerate(self.layers):
             slots_to_use = H_slots if i >= len(self.layers) // 2 else None
@@ -522,10 +486,6 @@ class MTL_Encoder(nn.Module):
 
         return out
 
-
-# =========================================================================
-# DECODER WITH SLOT GATING
-# =========================================================================
 
 class MTL_Decoder(nn.Module):
     def __init__(self, **model_params):
@@ -536,19 +496,21 @@ class MTL_Decoder(nn.Module):
         qkv_dim = model_params['qkv_dim']
 
         self.Wq_last = nn.Linear(embedding_dim + 4, head_num * qkv_dim, bias=False)
-        
-        # Node attention
+
         self.Wk_nodes = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv_nodes = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
-        
-        # Slot attention
+
         self.Wk_slots = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv_slots = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
-        
-        # Gating mechanism
+
+        self.slot_pointer_proj = nn.Linear(head_num * qkv_dim, embedding_dim)
+        self.Wk_node_for_slot = nn.Linear(embedding_dim, embedding_dim, bias=False)
+
         self.slot_gate = nn.Linear(embedding_dim + 4, 1)
-        
-        # Multi-head combine (Pure Linear, no MOE)
+        self.slot_gate_cap = 0.3
+        self.gate_off = model_params.get('gate_off', False)
+        self.gate_multiplier = model_params.get('gate_multiplier', 1.0)
+
         self.multi_head_combine = nn.Linear(head_num * qkv_dim, embedding_dim)
 
         self.k_nodes = None
@@ -556,6 +518,8 @@ class MTL_Decoder(nn.Module):
         self.k_slots = None
         self.v_slots = None
         self.single_head_key = None
+        self.node_key_for_slot_pointer = None
+        self.slot_node_bias = None
         self.slots = None
 
     def set_kv(self, encoded_nodes, slots=None):
@@ -564,55 +528,47 @@ class MTL_Decoder(nn.Module):
         self.k_nodes = reshape_by_heads(self.Wk_nodes(encoded_nodes), head_num=head_num)
         self.v_nodes = reshape_by_heads(self.Wv_nodes(encoded_nodes), head_num=head_num)
         self.single_head_key = encoded_nodes.transpose(1, 2)
-        
+        self.node_key_for_slot_pointer = self.Wk_node_for_slot(encoded_nodes).transpose(1, 2)
+
         if slots is not None:
             self.slots = slots
             self.k_slots = reshape_by_heads(self.Wk_slots(slots), head_num=head_num)
             self.v_slots = reshape_by_heads(self.Wv_slots(slots), head_num=head_num)
+            scale = math.sqrt(slots.size(-1))
+            self.slot_node_bias = torch.tanh(torch.matmul(slots, encoded_nodes.transpose(1, 2)) / scale).mean(dim=1, keepdim=True)
 
     def forward(self, encoded_last_node, attr, ninf_mask):
         head_num = self.model_params['head_num']
+        sqrt_embedding_dim = self.model_params['sqrt_embedding_dim']
+        logit_clipping = self.model_params['logit_clipping']
 
         input_cat = torch.cat((encoded_last_node, attr), dim=2)
         q_last = reshape_by_heads(self.Wq_last(input_cat), head_num=head_num)
 
-        # Attention to nodes
         out_concat_nodes = multi_head_attention(q_last, self.k_nodes, self.v_nodes, rank3_ninf_mask=ninf_mask)
+        mh_atten_out_nodes = self.multi_head_combine(out_concat_nodes)
+        score_nodes = torch.matmul(mh_atten_out_nodes, self.single_head_key)
 
-        # Attention to slots (if available)
-        if self.slots is not None:
+        if self.slots is not None and not self.gate_off:
             out_concat_slots = multi_head_attention(q_last, self.k_slots, self.v_slots)
-            
-            # Gating mechanism
-            gate_logit = self.slot_gate(input_cat)
-            gate_weight = torch.sigmoid(gate_logit)
-            
-            # Weighted combination
-            out_concat = gate_weight * out_concat_slots + (1 - gate_weight) * out_concat_nodes
+            slot_context = self.slot_pointer_proj(out_concat_slots) + encoded_last_node
+            score_slots = torch.matmul(slot_context, self.node_key_for_slot_pointer) + self.slot_node_bias
+
+            gate_weight = self.slot_gate_cap * torch.sigmoid(self.slot_gate(input_cat))
+            if self.gate_multiplier != 1.0:
+                gate_weight = gate_weight * self.gate_multiplier
+
+            score_nodes_scaled = logit_clipping * torch.tanh(score_nodes / sqrt_embedding_dim)
+            score_slots_scaled = logit_clipping * torch.tanh(score_slots / sqrt_embedding_dim)
+            score_combined = gate_weight * score_slots_scaled + (1 - gate_weight) * score_nodes_scaled
+            score_masked = score_combined + ninf_mask
         else:
-            out_concat = out_concat_nodes
-
-        # Multi-head combine
-        mh_atten_out = self.multi_head_combine(out_concat)
-
-        # Single-head attention for probability
-        score = torch.matmul(mh_atten_out, self.single_head_key)
-
-        sqrt_embedding_dim = self.model_params['sqrt_embedding_dim']
-        logit_clipping = self.model_params['logit_clipping']
-
-        score_scaled = score / sqrt_embedding_dim
-        score_clipped = logit_clipping * torch.tanh(score_scaled)
-        score_masked = score_clipped + ninf_mask
+            score_masked = logit_clipping * torch.tanh(score_nodes / sqrt_embedding_dim) + ninf_mask
 
         probs = F.softmax(score_masked, dim=2)
 
         return probs
 
-
-# =========================================================================
-# HELPER FUNCTIONS
-# =========================================================================
 
 def reshape_by_heads(qkv, head_num):
     batch_s = qkv.size(0)
@@ -631,7 +587,7 @@ def multi_head_attention(q, k, v, rank2_ninf_mask=None, rank3_ninf_mask=None):
 
     score = torch.matmul(q, k.transpose(2, 3))
     score_scaled = score / torch.sqrt(torch.tensor(key_dim, dtype=torch.float))
-    
+
     if rank2_ninf_mask is not None:
         score_scaled = score_scaled + rank2_ninf_mask[:, None, None, :].expand(batch_s, head_num, n, input_s)
     if rank3_ninf_mask is not None:
@@ -650,7 +606,7 @@ class Add_And_Normalization_Module(nn.Module):
         super().__init__()
         embedding_dim = model_params['embedding_dim']
         self.add = True if 'norm_loc' in model_params.keys() and model_params['norm_loc'] == "norm_last" else False
-        
+
         if model_params["norm"] == "batch":
             self.norm = nn.BatchNorm1d(embedding_dim, affine=True, track_running_stats=True)
         elif model_params["norm"] == "batch_no_track":

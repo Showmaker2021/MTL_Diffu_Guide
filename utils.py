@@ -121,7 +121,10 @@ def get_env(problem):
 
 
 def get_model(model_type):
-    from models import SINGLEModel, MOEModel, MOEModel_Light, MTLModel, MTLModel_Mixed, MOEModel_Mixed, MOEModel_Light_Mixed, SlotDiffModel, SlotModel, SlotDiffMOEModel
+    if model_type == 'URS':
+        from models.URSModel import URSModel
+        return URSModel
+    from models import SINGLEModel, MOEModel, MOEModel_Light, MTLModel, MTLModel_Mixed, MOEModel_Mixed, MOEModel_Light_Mixed, SlotDiffModel, SlotModel, SlotDiffMOEModel, SHIELDModel
     if model_type == "MTL":
         return MTLModel
     elif model_type == "MOE":
@@ -142,9 +145,10 @@ def get_model(model_type):
         return SlotModel
     elif model_type == "SlotDiffMOEModel":
         return SlotDiffMOEModel
+    elif model_type == "SHIELD":
+        return SHIELDModel
     else:
         return NotImplementedError
-
 
 def get_opt_sol_path(dir, problem, size):
     all_opt_sol = {
@@ -179,10 +183,9 @@ def check_null_hypothesis(a, b):
     print(len(a), a)
     print(len(b), b)
     alpha_threshold = 0.05
-    t, p = ttest_rel(a, b)  # Calc p value
+    t, p = ttest_rel(a, b)
     print(t, p)
-    p_val = p / 2  # one-sided
-    # assert t < 0, "T-statistic should be negative"
+    p_val = p / 2
     print("p-value: {}".format(p_val))
     if p_val < alpha_threshold:
         print(">> Null hypothesis (two related or repeated samples have identical average values) is Rejected.")
@@ -227,7 +230,7 @@ def clip_grad_norms(param_groups, max_norm=math.inf):
     grad_norms = [
         torch.nn.utils.clip_grad_norm_(
             group['params'],
-            max_norm if max_norm > 0 else math.inf,  # Inf so no clipping but still call to calc
+            max_norm if max_norm > 0 else math.inf,
             norm_type=2
         )
         for group in param_groups
@@ -237,9 +240,6 @@ def clip_grad_norms(param_groups, max_norm=math.inf):
 
 
 def run_all_in_pool(func, directory, dataset, opts, use_multiprocessing=True, disable_tqdm=True):
-    # # Test
-    # res = func((directory, 'test', *dataset[0]))
-    # return [res]
 
     os.makedirs(directory, exist_ok=True)
     num_cpus = os.cpu_count() if opts.cpus is None else opts.cpus
@@ -269,7 +269,7 @@ def run_all_in_pool(func, directory, dataset, opts, use_multiprocessing=True, di
 
 
 def show(x, y, label, title, xdes, ydes, path, min_y=None, max_y=None, x_scale="linear", dpi=300):
-    plt.style.use('fast')  # bmh, fivethirtyeight, Solarize_Light2
+    plt.style.use('fast')
     plt.figure(figsize=(8, 8))
     colors = ['tab:blue', 'tab:orange', 'tab:green', 'tab:red', 'tab:purple', 'tab:brown', 'tab:pink', 'tab:gray',
               'tab:olive', 'tab:cyan', 'lightpink', 'lightgreen', 'linen', 'slategray', 'darkviolet', 'darkcyan']
@@ -277,10 +277,8 @@ def show(x, y, label, title, xdes, ydes, path, min_y=None, max_y=None, x_scale="
     assert len(x) == len(y)
     for i in range(len(x)):
         if i < len(label):
-            # plt.scatter(x[i], y[i], color=colors[i], s=50)  # label=label[i]
             plt.plot(x[i], y[i], color=colors[i], label=label[i], linewidth=3)
         else:
-            # plt.scatter(x[i], y[i], color=colors[i % len(label)])
             plt.plot(x[i], y[i], color=colors[i % len(label)], linewidth=3)
 
     plt.gca().get_xaxis().get_major_formatter().set_scientific(False)
@@ -296,9 +294,7 @@ def show(x, y, label, title, xdes, ydes, path, min_y=None, max_y=None, x_scale="
     plt.yticks(fontsize=24)
     plt.legend(loc='upper right', fontsize=16)
     plt.xscale(x_scale)
-    # plt.margins(x=0)
 
-    # plt.grid(True)
     plt.savefig(path, dpi=dpi, bbox_inches='tight', pad_inches=0)
     plt.close("all")
 
@@ -317,31 +313,23 @@ def convert_solution_to_heatmap(solution_list, num_nodes, pomo_size=1):
     """
     batch_size = len(solution_list)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    
-    # Khởi tạo heatmap (B, P, N)
+
     heatmap = torch.zeros(batch_size, pomo_size, num_nodes, device=device)
-    
+
     for i in range(batch_size):
         tour = solution_list[i]
         if not isinstance(tour, torch.Tensor):
             tour = torch.tensor(tour, device=device, dtype=torch.long)
-            
-        # Ghi lại tần suất thăm (thường là 1)
-        # Dùng scatter_add_ để xử lý an toàn
-        # tour.unsqueeze(0) -> (1, num_steps)
-        # .expand(pomo_size, -1) -> (pomo_size, num_steps)
-        tour_pomo = tour.unsqueeze(0).expand(pomo_size, -1) # (P, steps)
-        
+
+        tour_pomo = tour.unsqueeze(0).expand(pomo_size, -1)
+
         heatmap[i].scatter_add_(
             1, 
             tour_pomo, 
             torch.ones_like(tour_pomo, dtype=torch.float)
         )
-            
-    # Chuẩn hóa (ví dụ: chia cho số lần thăm tối đa, thường là 1)
+
     max_visits = heatmap.max(dim=2, keepdim=True)[0] + 1e-8
     heatmap_normalized = heatmap / max_visits
-    
-    # Vì chúng ta chỉ có 1 lời giải tối ưu, chỉ cần trả về heatmap (B, N)
-    # Lấy POMO đầu tiên
-    return heatmap_normalized[:, 0, :] # Shape: (batch, num_nodes)
+
+    return heatmap_normalized[:, 0, :]

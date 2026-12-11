@@ -22,7 +22,6 @@ if __name__ == "__main__":
     env_params = {"problem_size": args.problem_size, "pomo_size": args.pomo_size}
     seed_everything(args.seed)
 
-    # set log & gpu
     if not args.no_cuda and torch.cuda.is_available():
         args.device = torch.device('cuda', args.gpu_id)
         torch.cuda.set_device(args.gpu_id)
@@ -37,5 +36,4 @@ if __name__ == "__main__":
         env = env(**env_params)
         dataset_path = os.path.join(args.dir, env.problem, "{}{}_uniform.pkl".format(env.problem.lower(), args.problem_size))
         env.generate_dataset(args.num_samples, args.problem_size, dataset_path)
-        # sanity check
         env.load_dataset(dataset_path, num_samples=args.num_samples, disable_print=False)

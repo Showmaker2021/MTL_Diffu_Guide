@@ -1,83 +1,198 @@
-<h1 align="center"> SOLID: Slot-Oriented Learning and Integrated Diffusion </h1>
+# MTL Diffu Guide
 
-## How to Run
+Neural solvers for Multi-Task Vehicle Routing Problems (VRP) with **Slot Attention**, **Dual-Pointer Decoder**, **Slot Diffusion**, and optional **Mixture-of-Experts (MoE)** on top of POMO/MVMoE.
 
-<details>
-    <summary><strong>Train</strong></summary>
+- **Training tasks (`Train_ALL`)**: 6 VRP variants (`CVRP`, `OVRP`, `VRPB`, `VRPL`, `VRPTW`, `OVRPTW`).
+- **Evaluation tasks (`ALL`)**: 16 VRP variants (the 6 above plus `OVRPB`, `OVRPL`, `VRPBL`, `VRPBTW`, `VRPLTW`, `OVRPBL`, `OVRPBTW`, `OVRPLTW`, `VRPBLTW`, `OVRPBLTW`).
+- **Datasets (`data/`)**: synthetic `.pkl` datasets and reference solver solutions for the 16 VRP variants.
 
+---
 
-```shell
-# Default: --problem_size=50 --pomo_size=50 --gpu_id=0 --slot_num=32
+## 1. Setup
 
-# 0. SOLID-POMO-MTL
-python train.py --problem=Train_ALL --model_type=SlotDiffModel --enable_slot_diffusion 
+Python 3.10+ is recommended. Install PyTorch suitable for your CUDA version, then install dependencies:
 
-# 1. SOLID-MVMoE/4E 
-python train.py --problem=Train_ALL --model_type=SlotDiffMOEModel --num_experts=4 --routing_level=node --routing_method=input_choice --enable_slot_diffusion
-
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
 ```
 
-</details>
+Use `--gpu_id 0` on a single-GPU machine or `--no_cuda` for CPU runs.
 
-<details>
-    <summary><strong>Evaluation</strong></summary>
+---
 
+## 2. Training Commands
 
-```shell
+Checkpoints (`epoch-<N>.pt`), `config.json`, and `train_log.csv` are saved under `results/<timestamp>/` (or `results/URS/<timestamp>/` for URS).
 
-# 0. SOLID-POMO-MTL
-python test.py --problem=ALL --model_type=SlotDiffModel --enable_slot_diffusion --checkpoint={MODEL_PATH}
+### 2.1 SlotDiffModel (POMO + Slot Attention + Dual-Pointer + Slot Diffusion)
 
-# 1. SOLID-MVMoE/4E
-python test.py --problem=ALL --model_type=SlotDiffMOEModel --num_experts=4 --routing_level=node --routing_method=input_choice --enable_slot_diffusion --checkpoint={MODEL_PATH}
-
-# 2. Evaluation on CVRPLIB
-python test.py --problem=CVRP --model_type={MODEL_TYPE} --checkpoint={MODEL_PATH} --test_set_path=../data/CVRP-LIB
-
-# 3. Evaluation on Set Solomon
-python test.py --problem=VRPTW --model_type={MODEL_TYPE} --checkpoint={MODEL_PATH} --test_set_path=../data/Solomon
+```bash
+python train.py \
+  --model_type SlotDiffModel \
+  --problem Train_ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --max_timesteps 1000 \
+  --denoiser_heads 4 \
+  --denoiser_layers 2 \
+  --lambda_diffusion 0.1 \
+  --lambda_contrastive 0.01 \
+  --epochs 5000 \
+  --train_episodes 20000 \
+  --train_batch_size 128 \
+  --gpu_id 0
 ```
 
-</details>
+### 2.2 SlotDiffMOEModel (MVMoE + Slot Attention + Dual-Pointer + Slot Diffusion)
 
-<details>
-    <summary><strong>Baseline</strong></summary>
-
-
-```shell
-# 0. LKH3 - Support for ["CVRP", "OVRP", "VRPL", "VRPTW"]
-python LKH_baseline.py --problem={PROBLEM} --datasets={DATASET_PATH} -n=1000 --cpus=32 -runs=1 -max_trials=10000
-
-# 1. HGS - Support for ["CVRP", "VRPTW"]
-python HGS_baseline.py --problem={PROBLEM} --datasets={DATASET_PATH} -n=1000 --cpus=32 -max_iteration=20000
-
-# 2. OR-Tools - Support for all 16 VRP variants
-python OR-Tools_baseline.py --problem={PROBLEM} --datasets={DATASET_PATH} -n=1000 --cpus=32 -timelimit=20
-
-# 3. POMO
-python train.py --problem={PROBLEM} --model_type=SINGLE
-
-# 4. POMO-MTL
-python train.py --problem=Train_ALL --model_type=MTL
-
-# 5. MVMoE/4E 
-python train.py --problem=Train_ALL --model_type=MOE --num_experts=4 --routing_level=node --routing_method=input_choice 
-
-# 6. POMO-MTL-Mixed
-python train.py --problem=Train_ALL --model_type=MTL_Mixed
-
-# 7. MVMoE-Mixed
-python train.py --problem=Train_ALL --model_type=MOE_Mixed
-
+```bash
+python train.py \
+  --model_type SlotDiffMOEModel \
+  --problem Train_ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --num_experts 4 \
+  --topk 2 \
+  --expert_loc Enc0 Enc1 Enc2 Enc3 Enc4 Enc5 Dec \
+  --routing_level node \
+  --routing_method input_choice \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --max_timesteps 1000 \
+  --denoiser_heads 4 \
+  --denoiser_layers 2 \
+  --lambda_diffusion 0.1 \
+  --lambda_contrastive 0.01 \
+  --epochs 5000 \
+  --train_episodes 20000 \
+  --train_batch_size 128 \
+  --gpu_id 0
 ```
 
-</details>
+### 2.3 Baselines
 
-## Dependency
-Python >= 3.9
+#### MTL (POMO Multi-Task)
+```bash
+python train.py --model_type MTL --problem Train_ALL --epochs 5000 --gpu_id 0
+```
 
-Pytorch >= 2.0.0
+#### MOE / MOE_LIGHT (MVMoE)
+```bash
+python train.py \
+  --model_type MOE \
+  --problem Train_ALL \
+  --num_experts 4 \
+  --topk 2 \
+  --expert_loc Enc0 Enc1 Enc2 Enc3 Enc4 Enc5 Dec \
+  --routing_level node \
+  --routing_method input_choice \
+  --epochs 5000 \
+  --gpu_id 0
+```
 
-Geoopt >= 0.4.0
+#### SHIELD
+```bash
+python train.py --model_type SHIELD --problem Train_ALL --epochs 5000 --gpu_id 0
+```
 
-CUDA >= 11.8
+#### URS (500 epochs, AdamW by default)
+```bash
+python train.py --model_type URS --problem Train_ALL --gpu_id 0
+```
+
+### 2.4 Resume Training
+
+```bash
+python train.py \
+  --model_type SlotDiffMOEModel \
+  --problem Train_ALL \
+  --enable_slot_diffusion \
+  --checkpoint results/<timestamp>/epoch-1000.pt \
+  --gpu_id 0
+```
+
+---
+
+## 3. Evaluation Commands
+
+Test results are saved to `results/test/<timestamp>/test_results_<PROBLEM>.csv` (or `results/test/URS/<timestamp>/` for URS).
+
+> **Important:** Keep architecture flags (`--model_type`, `--embedding_dim`, `--encoder_layer_num`, `--slot_num`, `--slot_iter_num`, `--enable_slot_diffusion`, MoE flags, etc.) consistent with the training run.
+
+### 3.1 Evaluate SlotDiffModel on all 16 variants
+
+```bash
+python test.py \
+  --model_type SlotDiffModel \
+  --problem ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --checkpoint results/<timestamp>/epoch-5000.pt \
+  --test_episodes 1000 \
+  --test_batch_size 100 \
+  --aug_factor 8 \
+  --gpu_id 0
+```
+
+### 3.2 Evaluate SlotDiffMOEModel on all 16 variants
+
+```bash
+python test.py \
+  --model_type SlotDiffMOEModel \
+  --problem ALL \
+  --problem_size 50 \
+  --pomo_size 50 \
+  --num_experts 4 \
+  --topk 2 \
+  --expert_loc Enc0 Enc1 Enc2 Enc3 Enc4 Enc5 Dec \
+  --routing_level node \
+  --routing_method input_choice \
+  --slot_num 16 \
+  --slot_iter_num 3 \
+  --enable_slot_diffusion \
+  --checkpoint results/<timestamp>/epoch-5000.pt \
+  --test_episodes 1000 \
+  --test_batch_size 100 \
+  --aug_factor 8 \
+  --gpu_id 0
+```
+
+### 3.3 Evaluate Baselines (MTL / MOE / SHIELD / URS)
+
+```bash
+# MTL
+python test.py --model_type MTL --problem ALL --checkpoint results/<timestamp>/epoch-5000.pt --gpu_id 0
+
+# MOE
+python test.py --model_type MOE --problem ALL --num_experts 4 --topk 2 --checkpoint results/<timestamp>/epoch-5000.pt --gpu_id 0
+
+# SHIELD
+python test.py --model_type SHIELD --problem ALL --checkpoint results/<timestamp>/epoch-5000.pt --gpu_id 0
+
+# URS
+python test.py --model_type URS --problem ALL --checkpoint results/URS/<timestamp>/epoch-500.pt --gpu_id 0
+```
+
+To test on a single problem variant, replace `--problem ALL` with e.g. `--problem CVRP`.
+
+---
+
+## 4. Repository Structure
+
+- `train.py` / `Trainer.py`: training entry point and multi-task RL + auxiliary loss loop
+- `test.py` / `Tester.py`: evaluation entry point and CSV result export
+- `models/`: `SlotDiffModel.py`, `SlotDiffMOEModel.py`, `SlotModel.py`, `MTLModel.py`, `MOEModel.py`, `SHIELDModel.py`, `URSModel.py`, etc.
+- `envs/`: PyTorch environments for all 16 VRP variants
+- `baselines/`: `urs/` model implementation and classical solvers (`HGS_baseline.py`, `HGS_pyvrp_baseline.py`, `LKH_baseline.py`, `OR-Tools_baseline.py`)
+- `data/`: synthetic `.pkl` datasets and optimal/reference solutions for the 16 VRP variants
+- `utils.py` / `generate_data.py`: environment/model factories and dataset generation

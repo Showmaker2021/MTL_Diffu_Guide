@@ -17,25 +17,22 @@ class StereographicModel():
     def sqdist(self, x, y, c_):
         x, c = self.split(x, c_)
         y, _ = self.split(y, c_)
-        # x: (*, P, D), y: (*, P, D)
-        
-        x2 = x.pow(2).sum(dim=-1, keepdim=True)  # (*, P, 1)
-        y2 = y.pow(2).sum(dim=-1, keepdim=True)  # (*, P, 1)
-        # xy = torch.matmul(y, (-x).transpose(-2, -1))  # (N, N, 1)
-        xy = torch.matmul(y.unsqueeze(-2), (-x).unsqueeze(-1)).squeeze(-2)  # (*, P, 1)
-        
+
+        x2 = x.pow(2).sum(dim=-1, keepdim=True)
+        y2 = y.pow(2).sum(dim=-1, keepdim=True)
+        xy = torch.matmul(y.unsqueeze(-2), (-x).unsqueeze(-1)).squeeze(-2)
+
         denom = 1 - 2 * c * xy + c.pow(2) * x2 * y2
         a = (1 - 2 * c * xy - c * y2) / denom
         b = (1 + c * x2) / denom
-        
-        # mobius_add(x, y) = -ax + by
+
         norm = a.pow(2) * x2 + 2 * a * b * xy + b.pow(2) * y2
         dist = 2.0 * gmath.artan_k(
             norm.clip(min=1e-15).sqrt(), k=c
-        )  # (*, P, 1)
-        
+        )
+
         return dist.pow(2).sum(dim=-2)
-        
+
     def proj(self, x, c):
         x, c = self.split(x, c)
         return self.merge(gmath.project(x, k=c))
@@ -43,9 +40,9 @@ class StereographicModel():
     def expmap(self, u, p, c_):
         u, c = self.split(u, c_)
         p, _ = self.split(p, c_)
-        
+
         return self.merge(gmath.expmap(u, p, k=c))
-    
+
     def logmap(self, p1, p2, c_):
         p1, c = self.split(p1, c_)
         p2, _ = self.split(p2, c_)
@@ -54,7 +51,7 @@ class StereographicModel():
     def expmap0(self, u, c):
         u, c = self.split(u, c)
         return self.merge(gmath.expmap0(u, k=c))
-    
+
     def logmap0(self, p, c):
         p, c = self.split(p, c)
         return self.merge(gmath.logmap0(p, k=c))
@@ -63,7 +60,7 @@ class StereographicModel():
         x, c = self.split(x, c_)
         y, _ = self.split(y, c_)
         return self.merge(gmath.mobius_add(x, y, k=c))
-    
+
     def mobius_sub(self, x, y, c_):
         x, c = self.split(x, c_)
         y, _ = self.split(y, c_)
@@ -92,18 +89,18 @@ class StereographicModel():
             a = a.unsqueeze(-1)
         x, c = self.split(x, c_)
         return self.merge(gmath.mobius_scalar_mul(a, x, k=c))
-        
+
     def clamp_abs(self, x, eps):
         return gmath.clamp_abs(x, eps)
-        
+
     def antipode(self, x, c):
         x, c = self.split(x, c)
         return self.merge(gmath.antipode(x, k=c))
-        
+
     def arsin_k(self, x, c):
         x, c = self.split(x, c)
         return self.merge(gmath.arsin_k(x, k=c))
-        
+
     def split(self, x, c):
         np = c.shape[0]
         D = x.shape[-1]
@@ -113,7 +110,7 @@ class StereographicModel():
         while len(c.shape) < len(x.shape):
             c = c.unsqueeze(0)
         return x, c
-        
+
     def merge(self, x):
         P, D = x.shape[-2:]
         others = x.shape[:-2]
