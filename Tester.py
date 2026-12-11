@@ -8,33 +8,30 @@ from scipy.optimize import linear_sum_assignment
 class Tester:
     def __init__(self, args, env_params, model_params, tester_params):
 
-        # save arguments
         self.args = args
         self.env_params = env_params
         self.model_params = model_params
         self.tester_params = tester_params
 
-        self.envs = get_env(self.args.problem)  # Env Class
+        self.envs = get_env(self.args.problem)
         self.device = args.device
         self.checkpoint = torch.load(args.checkpoint, map_location=self.device, weights_only=False)
-        self.model_params['problem'] = self.checkpoint['problem']  # training problem of the checkpoint
+        self.model_params['problem'] = self.checkpoint['problem']
         self.model = get_model(self.args.model_type)(**self.model_params)
         self.fine_tune_model = get_model(self.args.model_type)(**self.model_params)
         num_param(self.model)
         self.model.load_state_dict(self.checkpoint['model_state_dict'], strict=True)
         print(">> Checkpoint (Epoch: {}) Loaded!".format(self.checkpoint['epoch']))
 
-        # load dataset
         if tester_params['test_set_path'] is None or tester_params['test_set_path'].endswith(".pkl"):
             self.data_dir = str(getattr(args, 'data_dir', './data'))
         else:
-            # for solving benchmark instances
             self.path_list = [os.path.join(tester_params['test_set_path'], f) for f in sorted(os.listdir(tester_params['test_set_path']))] \
                 if os.path.isdir(tester_params['test_set_path']) else [tester_params['test_set_path']]
             assert self.path_list[-1].endswith(".vrp") or self.path_list[-1].endswith(".txt"), "Unsupported file types."
 
         self.time_estimator = TimeEstimator()
-    
+
     def run(self):
         for env_class in self.envs:
             start_time = time.time()
@@ -81,7 +78,7 @@ class Tester:
             if compute_gap:
                 opt_sol_path = self.tester_params['test_set_opt_sol_path'] if self.tester_params['test_set_opt_sol_path'] \
                     else get_opt_sol_path(os.path.join(self.data_dir, env.problem), env.problem, env.problem_size)
-                opt_sol = load_dataset(opt_sol_path, disable_print=True)[episode: episode + batch_size]  # [(obj, route), ...]
+                opt_sol = load_dataset(opt_sol_path, disable_print=True)[episode: episode + batch_size]
                 opt_sol = [i[0] for i in opt_sol]
                 gap = [(all_score[i].item() - opt_sol[i]) / opt_sol[i] * 100 for i in range(batch_size)]
                 aug_gap = [(all_aug_score[i].item() - opt_sol[i]) / opt_sol[i] * 100 for i in range(batch_size)]
@@ -102,13 +99,11 @@ class Tester:
                 print(" AUGMENTATION SCORE: {:.4f}, Gap: {:.4f} ".format(aug_score_AM.avg, aug_gap_AM.avg))
                 print("{:.3f} ({:.3f}%)".format(score_AM.avg, gap_AM.avg))
                 print("{:.3f} ({:.3f}%)".format(aug_score_AM.avg, aug_gap_AM.avg))
-                
-                
-                # Save results to CSV
+
+
                 os.makedirs(self.args.log_path, exist_ok=True)
                 result_file = os.path.join(self.args.log_path, f'test_results_{env.problem}.csv')
-                
-                # Write header if file doesn't exist
+
                 file_exists = os.path.isfile(result_file)
                 with open(result_file, 'a', newline='') as f:
                     writer = csv.writer(f)
@@ -123,9 +118,9 @@ class Tester:
                         f"{aug_score_AM.avg:.4f}",
                         f"{aug_gap_AM.avg:.4f}"
                     ])
-                
+
                 print(f"Results saved to {result_file}")
-                
+
         return scores, aug_scores
 
     def _test_one_batch(self, model, test_data, env):
@@ -133,7 +128,6 @@ class Tester:
         batch_size = test_data.size(0) if isinstance(test_data, torch.Tensor) else test_data[-1].size(0)
         sample_size = self.tester_params['sample_size'] if self.model_params['eval_type'] == "softmax" else 1
 
-        # Sampling: augment data based on sample_size: [batch_size, ...] -> [batch_size x sample_size, ...]
         if self.model_params['eval_type'] == "softmax":
             test_data = list(test_data)
             for i, data in enumerate(test_data):
@@ -144,31 +138,24 @@ class Tester:
                 elif data.dim() == 3:
                     test_data[i] = data.repeat(sample_size, 1, 1)
 
-        # Ready
         model.eval()
         with torch.no_grad():
             env.load_problems(batch_size, problems=test_data, aug_factor=aug_factor)
             reset_state, _, _ = env.reset()
             model.pre_forward(reset_state)
 
-        # POMO Rollout
         state, reward, done = env.pre_step()
         while not done:
             selected, _ = model(state)
-            # shape: (batch, pomo)
             state, reward, done = env.step(selected)
 
-        # Return
         aug_reward = reward.reshape(aug_factor * sample_size, batch_size, env.pomo_size)
-        # shape: (augmentation, batch, pomo)
-        max_pomo_reward, _ = aug_reward.max(dim=2)  # get best results from pomo
-        # shape: (augmentation, batch)
-        no_aug_score = -max_pomo_reward[0, :].float()  # negative sign to make positive value
+        max_pomo_reward, _ = aug_reward.max(dim=2)
+        no_aug_score = -max_pomo_reward[0, :].float()
         no_aug_score_mean = no_aug_score.mean()
 
-        max_aug_pomo_reward, _ = max_pomo_reward.max(dim=0)  # get best results from augmentation
-        # shape: (batch,)
-        aug_score = -max_aug_pomo_reward.float()  # negative sign to make positive value
+        max_aug_pomo_reward, _ = max_pomo_reward.max(dim=0)
+        aug_score = -max_aug_pomo_reward.float()
         aug_score_mean = aug_score.mean()
 
         return no_aug_score_mean.item(), aug_score_mean.item(), no_aug_score, aug_score
@@ -176,7 +163,6 @@ class Tester:
     def _fine_tune(self, model, env_class):
         self.fine_tune_model.load_state_dict(model.state_dict(), strict=True)
         optimizer = Optimizer(self.fine_tune_model.parameters(), lr=self.tester_params['lr'], weight_decay=self.tester_params['weight_decay'])
-        # optimizer.load_state_dict(self.checkpoint['optimizer_state_dict'])
         env = env_class(**self.env_params)
         fine_tune_episode = self.tester_params['fine_tune_episodes']
 
@@ -201,26 +187,21 @@ class Tester:
         reset_state, _, _ = env.reset()
         model.pre_forward(reset_state)
         prob_list = torch.zeros(size=(batch_size, env.pomo_size, 0))
-        # shape: (batch, pomo, 0~problem)
 
-        # POMO Rollout
         state, reward, done = env.pre_step()
         while not done:
             selected, prob = model(state)
-            # shape: (batch, pomo)
             state, reward, done = env.step(selected)
             prob_list = torch.cat((prob_list, prob[:, :, None]), dim=2)
 
-        # Loss
-        advantage = reward - reward.float().mean(dim=1, keepdims=True)  # (batch, pomo)
+        advantage = reward - reward.float().mean(dim=1, keepdims=True)
         log_prob = prob_list.log().sum(dim=2)
-        loss = -advantage * log_prob  # Minus Sign: To Increase REWARD
+        loss = -advantage * log_prob
         loss_mean = loss.mean()
 
         if hasattr(model, "aux_loss"):
-            loss_mean = loss_mean + model.aux_loss  # add aux(moe)_loss for load balancing (default coefficient: 1e-2)
+            loss_mean = loss_mean + model.aux_loss
 
-        # Step & Return
         model.zero_grad()
         loss_mean.backward()
         optimizer.step()
@@ -246,12 +227,12 @@ class Tester:
                 i = i + dimension
             i += 1
         original_locations = locations[:, 1:]
-        original_locations = np.expand_dims(original_locations, axis=0)  # [1, n+1, 2]
+        original_locations = np.expand_dims(original_locations, axis=0)
         loc_scaler = 1000
         assert original_locations.max() <= loc_scaler, ">> Scaler is too small"
-        locations = original_locations / loc_scaler  # [1, n+1, 2]: Scale location coordinates to [0, 1]
+        locations = original_locations / loc_scaler
         depot_xy, node_xy = torch.Tensor(locations[:, :1, :]), torch.Tensor(locations[:, 1:, :])
-        node_demand = torch.Tensor(demand[1:, 1:].reshape((1, -1))) / capacity  # [1, n]
+        node_demand = torch.Tensor(demand[1:, 1:].reshape((1, -1))) / capacity
 
         env_params = {'problem_size': node_xy.size(1), 'pomo_size': node_xy.size(1), 'loc_scaler': loc_scaler, 'device': self.device}
         env = env_class(**env_params)
@@ -274,23 +255,22 @@ class Tester:
             line = lines[i]
             if line.startswith("NUMBER"):
                 line = lines[i+1]
-                vehicle_number = int(line.split(' ')[0])  # TODO: check vehicle number constraint
+                vehicle_number = int(line.split(' ')[0])
                 capacity = int(line.split(' ')[-1])
             elif line.startswith("CUST NO."):
                 data = np.loadtxt(lines[i + 1:], dtype=int)
                 break
             i += 1
         original_locations = data[:, 1:3]
-        original_locations = np.expand_dims(original_locations, axis=0)  # [1, n+1, 2]
-        scaler = max(original_locations.max(), data[0, 5] / 3.)  # we set the time window of the depot node as [0, 3]
-        # scaler = 1000
+        original_locations = np.expand_dims(original_locations, axis=0)
+        scaler = max(original_locations.max(), data[0, 5] / 3.)
         assert original_locations.max() <= scaler, ">> Scaler is too small for {}".format(path)
-        locations = original_locations / scaler  # [1, n+1, 2]: Scale location coordinates to [0, 1]
+        locations = original_locations / scaler
         depot_xy, node_xy = torch.Tensor(locations[:, :1, :]), torch.Tensor(locations[:, 1:, :])
-        node_demand = torch.Tensor(data[1:, 3].reshape((1, -1))) / capacity  # [1, n]
-        service_time = torch.Tensor(data[1:, -1].reshape((1, -1))) / scaler  # [1, n]
-        tw_start = torch.Tensor(data[1:, 4].reshape((1, -1))) / scaler  # [1, n]
-        tw_end = torch.Tensor(data[1:, 5].reshape((1, -1))) / scaler  # [1, n]
+        node_demand = torch.Tensor(data[1:, 3].reshape((1, -1))) / capacity
+        service_time = torch.Tensor(data[1:, -1].reshape((1, -1))) / scaler
+        tw_start = torch.Tensor(data[1:, 4].reshape((1, -1))) / scaler
+        tw_end = torch.Tensor(data[1:, 5].reshape((1, -1))) / scaler
 
         env_params = {'problem_size': node_xy.size(1), 'pomo_size': node_xy.size(1), 'loc_scaler': scaler, 'device': self.device}
         env = env_class(**env_params)
@@ -298,7 +278,6 @@ class Tester:
         data = (depot_xy, node_xy, node_demand, service_time, tw_start, tw_end)
         _, _, no_aug_score, aug_score = self._test_one_batch(model, data, env)
 
-        # Check distance
         original_locations = torch.Tensor(original_locations)
         depot_xy = env.augment_xy_data_by_8_fold(original_locations[:, :1, :])
         node_xy = env.augment_xy_data_by_8_fold(original_locations[:, 1:, :])
@@ -309,7 +288,6 @@ class Tester:
         rolled_seq = ordered_seq.roll(dims=2, shifts=-1)
         segment_lengths = ((ordered_seq - rolled_seq) ** 2).sum(3).sqrt()
         travel_distances = segment_lengths.sum(2)
-        # print(travel_distances.min())
 
         no_aug_score = torch.round(no_aug_score * scaler).long()
         aug_score = torch.round(aug_score * scaler).long()

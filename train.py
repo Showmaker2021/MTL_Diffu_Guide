@@ -15,9 +15,8 @@ def args2dict(args):
         "problem_size": args.problem_size, 
         "pomo_size": args.pomo_size
     }
-    
+
     model_params = {
-        # Architecture
         "embedding_dim": args.embedding_dim, 
         "sqrt_embedding_dim": args.sqrt_embedding_dim,
         "encoder_layer_num": args.encoder_layer_num, 
@@ -35,26 +34,18 @@ def args2dict(args):
         "topk": args.topk, 
         "routing_level": args.routing_level, 
         "routing_method": args.routing_method,
-        
-        # Slot Attention
+
         "slot_num": args.slot_num, 
         "slot_iter_num": args.slot_iter_num,
-        
-        # ========================================
-        # DUAL-TASK: Slot Diffusion (NEW!)
-        # ========================================
+
         "enable_slot_diffusion": args.enable_slot_diffusion,
         "max_timesteps": args.max_timesteps,
         "denoiser_heads": args.denoiser_heads,
         "denoiser_layers": args.denoiser_layers,
         "diffusion_slot_mode": args.diffusion_slot_mode,
-        
-        # Legacy Reconstruction (optional)
+
         "enable_slot_reconstruction": args.enable_slot_reconstruction,
         "demand_max1": not args.no_demand_max1,
-        # ========================================
-        # SHIELD Baseline Params (ICML 2025)
-        # ========================================
         "decoder_layers": args.decoder_layers,
         "use_mod": args.use_mod,
         "mod_beta": args.mod_beta,
@@ -68,7 +59,6 @@ def args2dict(args):
         "cluster_include_depot": args.cluster_include_depot,
         "router_activation": args.router_activation,
 
-        # Slot pointer gate-off experiment
         "gate_off": args.gate_off,
         "gate_multiplier": args.gate_multiplier,
     }
@@ -83,7 +73,7 @@ def args2dict(args):
             "gamma": args.gamma
         }
     }
-    
+
     trainer_params = {
         "epochs": args.epochs, 
         "train_episodes": args.train_episodes,
@@ -92,10 +82,7 @@ def args2dict(args):
         "validation_interval": args.validation_interval,
         "model_save_interval": args.model_save_interval, 
         "checkpoint": args.checkpoint,
-        
-        # ========================================
-        # DUAL-TASK: Loss Weights (NEW!)
-        # ========================================
+
         "lambda_diffusion": args.lambda_diffusion,
         "lambda_recon": args.lambda_recon,
         "lambda_contrastive": args.lambda_contrastive,
@@ -106,10 +93,7 @@ def args2dict(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts + Slot Diffusion")
-    
-    # =========================================================================
-    # ENV PARAMS
-    # =========================================================================
+
     parser.add_argument('--problem', type=str, default="Train_ALL", 
                         choices=["Train_ALL", "CVRP", "OVRP", "VRPB", "VRPL", "VRPTW", "OVRPTW",
                                 "OVRPB", "OVRPL", "VRPBL", "VRPBTW", "VRPLTW",
@@ -118,11 +102,7 @@ if __name__ == "__main__":
     parser.add_argument('--pomo_size', type=int, default=50, 
                         help="the number of start node, should <= problem size")
 
-    # =========================================================================
-    # MODEL PARAMS
-    # =========================================================================
     parser.add_argument('--model_type', type=str, default="SlotDiffModel", choices=["MOE_LIGHT_Mixed", "MOE_Mixed", "MTL_Mixed","SINGLE", "MTL", "MOE", "MOE_LIGHT", "SlotDiffModel", "SlotModel", "SlotDiffMOEModel", "SHIELD", "URS"])    
-    # Basic Architecture
     parser.add_argument('--embedding_dim', type=int, default=128)
     parser.add_argument('--sqrt_embedding_dim', type=float, default=128**(1/2))
     parser.add_argument('--encoder_layer_num', type=int, default=None,
@@ -136,8 +116,7 @@ if __name__ == "__main__":
     parser.add_argument('--no_demand_max1', action='store_true',
                         help='disable URS node-demand rescaling by each instance maximum')
     parser.add_argument('--ff_hidden_dim', type=int, default=512)
-    
-    # MoE Settings
+
     parser.add_argument('--num_experts', type=int, default=4, 
                         help="the number of FFN in a MOE layer")
     parser.add_argument('--topk', type=int, default=2, 
@@ -151,8 +130,7 @@ if __name__ == "__main__":
     parser.add_argument('--routing_method', type=str, default="input_choice", 
                         choices=["input_choice", "expert_choice", "soft_moe", "random"], 
                         help="only for token-level and instance-level routing")
-    
-    # Evaluation & Normalization
+
     parser.add_argument('--eval_type', type=str, default="argmax", 
                         choices=["argmax", "softmax"])
     parser.add_argument('--norm', type=str, default=None,
@@ -160,24 +138,19 @@ if __name__ == "__main__":
     parser.add_argument('--norm_loc', type=str, default="norm_last", 
                         choices=["norm_first", "norm_last"], 
                         help="whether conduct normalization before MHA/FFN/MOE")
-    
-    # Slot Attention
+
     parser.add_argument('--slot_num', type=int, default=16,
                         help="number of slots for slot attention")
     parser.add_argument('--slot_iter_num', type=int, default=3,
                         help="number of iterations for slot attention")
 
-    # Slot pointer gate-off experiment
     parser.add_argument('--gate_off', action='store_true', default=False,
                         help="Force the slot-pointer gate to 0 (beta==0): only the node "
                              "score remains. Skips the slot pointer's forward pass.")
     parser.add_argument('--gate_multiplier', type=float, default=1.0,
                         help="Scale the slot-pointer gate by this factor (control probe). "
                              "Use 0.5 to halve beta while keeping the slot forward pass.")
-    
-    # =========================================================================
-    # DUAL-TASK: SLOT DIFFUSION (NEW!)
-    # =========================================================================
+
     parser.add_argument('--enable_slot_diffusion', action='store_true', default=False,
                         help="Enable slot diffusion for representation learning")
     parser.add_argument('--max_timesteps', type=int, default=1000,
@@ -189,14 +162,10 @@ if __name__ == "__main__":
     parser.add_argument('--diffusion_slot_mode', type=str, default='normal',
                         choices=['normal', 'shuffled', 'stopgrad', 'noisy_slots'],
                         help="How slots are fed to denoiser for ablation: normal, shuffled (batch derangement), stopgrad (S.detach()), noisy_slots (S_tilde = SlotAttention(Embed(Xt)))")
-    
-    # Legacy Reconstruction (optional, usually disabled)
+
     parser.add_argument('--enable_slot_reconstruction', action='store_true', default=False,
                         help="Enable legacy slot reconstruction loss")
 
-    # =========================================================================
-    # SHIELD BASELINE PARAMS (ICML 2025)
-    # =========================================================================
     parser.add_argument('--decoder_layers', type=int, default=3,
                         help="number of decoder layers for SHIELD / deeper baseline")
     parser.add_argument('--use_mod', action=argparse.BooleanOptionalAction, default=True,
@@ -221,9 +190,6 @@ if __name__ == "__main__":
                         help="whether depot is included in clustering")
     parser.add_argument('--router_activation', type=str, default="none", choices=["none", "sigmoid"],
                         help="activation for MoD router score")
-    # =========================================================================
-    # OPTIMIZER PARAMS
-    # =========================================================================
     parser.add_argument('--lr', type=float, default=1e-4)
     parser.add_argument('--optimizer_type', choices=['Adam', 'AdamW'], default=None,
                         help='optimizer (default: URS AdamW, other methods Adam)')
@@ -233,9 +199,6 @@ if __name__ == "__main__":
     parser.add_argument('--gamma', type=float, default=0.1, 
                         help='new_lr = lr * gamma')
 
-    # =========================================================================
-    # TRAINER PARAMS
-    # =========================================================================
     parser.add_argument('--epochs', type=int, default=None,
                         help="final training epoch (default: 500 for URS, 5000 otherwise)")
     parser.add_argument('--train_episodes', type=int, default=10000 * 2, 
@@ -249,10 +212,7 @@ if __name__ == "__main__":
     parser.add_argument('--model_save_interval', type=int, default=100)
     parser.add_argument('--checkpoint', type=str, default=None, 
                         help="resume training")
-    
-    # =========================================================================
-    # DUAL-TASK: LOSS WEIGHTS (NEW!)
-    # =========================================================================
+
     parser.add_argument('--lambda_diffusion', type=float, default=0.1,
                         help="Weight for slot diffusion loss (Nhánh 2: Representation Learning)")
     parser.add_argument('--lambda_recon', type=float, default=0.0,
@@ -260,9 +220,6 @@ if __name__ == "__main__":
     parser.add_argument('--lambda_contrastive', type=float, default=0.01,
                         help="Weight for slot contrastive loss (ensure slot diversity)")
 
-    # =========================================================================
-    # SETTINGS (GPU, SEED, etc.)
-    # =========================================================================
     parser.add_argument('--seed', type=int, default=2023)
     parser.add_argument('--log_dir', type=str, default="./results")
     parser.add_argument('--no_cuda', action='store_true')
@@ -270,9 +227,6 @@ if __name__ == "__main__":
     parser.add_argument('--occ_gpu', type=float, default=0., 
                         help="preallocate a fraction of GPU memory; use sparingly")
 
-    # =========================================================================
-    # PARSE & VALIDATE
-    # =========================================================================
     args = parser.parse_args()
     if args.epochs is None:
         args.epochs = 500 if args.model_type == 'URS' else 5000
@@ -296,24 +250,20 @@ if __name__ == "__main__":
         args.lambda_diffusion = args.lambda_recon = args.lambda_contrastive = 0.0
         if Path(args.log_dir) == Path('results'):
             args.log_dir = str(Path(args.log_dir) / 'URS')
-    
-    # Print configuration
+
     print("=" * 80)
     print("CONFIGURATION:")
     print("=" * 80)
     pp.pprint(vars(args))
     print("=" * 80)
-    
-    # Convert args to dict
+
     env_params, model_params, optimizer_params, trainer_params = args2dict(args)
-    
-    # Seed everything
+
     seed_everything(args.seed)
 
-    # Validation
     if args.problem == "ALL" and args.model_type == "Single":
         assert False, "Cannot solve multiple problems with Single model, please use MTL/MOE/MOE_LIGHT instead."
-    
+
     if args.enable_slot_diffusion:
         print("\n>> DUAL-TASK MODE ENABLED:")
         print(f"   - Nhánh 1 (Policy): VRP Solver")
@@ -323,17 +273,14 @@ if __name__ == "__main__":
         print(f"   - Loss Weights: λ_diffusion={args.lambda_diffusion}, λ_contrastive={args.lambda_contrastive}")
         print()
 
-    # =========================================================================
-    # SETUP LOGGING & GPU
-    # =========================================================================
     torch.set_printoptions(threshold=1000000)
     process_start_time = datetime.now(pytz.timezone("Asia/Singapore"))
     args.log_path = os.path.join(args.log_dir, process_start_time.strftime("%Y%m%d_%H%M%S"))
     print(">> Log Path: {}".format(args.log_path))
-    
+
     if not os.path.exists(args.log_path):
         os.makedirs(args.log_path)
-    
+
     if not args.no_cuda and torch.cuda.is_available():
         gpu_count = torch.cuda.device_count()
         if not (0 <= args.gpu_id < gpu_count):
@@ -347,18 +294,15 @@ if __name__ == "__main__":
     else:
         args.device = torch.device('cpu')
         torch.set_default_tensor_type('torch.FloatTensor')
-    
+
     print(">> USE_CUDA: {}, CUDA_DEVICE_NUM: {}".format(not args.no_cuda, args.gpu_id))
     env_params['device'] = args.device
     model_params['device'] = args.device
 
-    # =========================================================================
-    # START TRAINING
-    # =========================================================================
     print("\n" + "=" * 80)
     print(">> Start {} Training using {} Model ...".format(args.problem, args.model_type))
     print("=" * 80 + "\n")
-    
+
     with open(os.path.join(args.log_path, 'config.json'), 'w') as config_file:
         json.dump(vars(args), config_file, indent=2, default=str)
         config_file.write('\n')
@@ -371,7 +315,7 @@ if __name__ == "__main__":
         trainer_params=trainer_params
     )
     trainer.run()
-    
+
     print("\n" + "=" * 80)
     print(">> Finish {} Training using {} Model ...".format(args.problem, args.model_type))
     print("=" * 80)

@@ -47,84 +47,82 @@ def get_problem_representations():
     Raises:
         AssertionError: If the resulting dictionary does not contain exactly 110 problems.
     """
-    # [identifier0, coordinates1, demand2, prize3, penalty4, early_time5, late_time6, service_time7, depot8, pickup9, delivery10, multi_route11, open_route12]
     problem_representation_dict = {
-        'atsp':    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],  # identifier
-        'tsp':     [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],  # coordinates
-        'op':      [0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0],  # coordinates, prize,depot
-        'aop':     [1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0],  # identifier, prize,depot
-        'pctsp':   [0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],  # coordinates, prize,penalty,depot
-        'apctsp':  [1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],  # identifier, prize,penalty,depot
-        'spctsp':  [0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],  # coordinates, prize,penalty,depot
-        'aspctsp': [1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],  # identifier, prize,penalty,depot
-        'pdtsp':   [0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0],  # coordinates,depot, pickup,delivery
-        'apdtsp':  [1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0],  # identifier,depot, pickup,delivery
-        'pdcvrp':  [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0],  # coordinates,demand, depot,pickup,delivery,multi_route
-        'apdcvrp': [1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0],  # identifier,demand, depot,pickup,delivery,multi_route
-        'opdcvrp': [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1],  # coordinates,demand, depot,pickup,delivery,multi_route,open_route
-        'aopdcvrp':[1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1],  # identifier,demand, depot,pickup,delivery,multi_route,open_route
+        'atsp':    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        'tsp':     [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        'op':      [0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+        'aop':     [1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+        'pctsp':   [0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+        'apctsp':  [1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+        'spctsp':  [0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+        'aspctsp': [1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+        'pdtsp':   [0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0],
+        'apdtsp':  [1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0],
+        'pdcvrp':  [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0],
+        'apdcvrp': [1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0],
+        'opdcvrp': [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+        'aopdcvrp':[1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
     }
-    
+
     variant_configs = {
-        "vrpmix_list":  [0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0], # coordinates, demand, depot, delivery, multi_route
-        "avrpmix_list": [1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0], # identifier , demand, depot, delivery, multi route
+        "vrpmix_list":  [0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0],
+        "avrpmix_list": [1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0],
     }
-    
+
     vrpmix_variants = ProblemSet.get(name="vrpmix_list")
     for k in vrpmix_variants:
         attributes = variant_configs["vrpmix_list"].copy() 
         if 'tw' in k:
-            attributes[5] = 1  #early_time
-            attributes[6] = 1  #late_time
-            attributes[7] = 1  #service_time
+            attributes[5] = 1
+            attributes[6] = 1
+            attributes[7] = 1
         if 'b' in k:
-            attributes[9] = 1 #pickup
+            attributes[9] = 1
         if 'o' in k:
-            attributes[-1] = 1 #open route
+            attributes[-1] = 1
         problem_representation_dict[k] = attributes
 
     avrpmix_variants = ProblemSet.get(name="avrpmix_list")
     for k in avrpmix_variants:
         attributes = variant_configs["avrpmix_list"].copy()
         if 'tw' in k:
-            attributes[5] = 1  #early_time
-            attributes[6] = 1  #late_time
-            attributes[7] = 1  #service_time
+            attributes[5] = 1
+            attributes[6] = 1
+            attributes[7] = 1
         if 'b' in k:
-            attributes[9] = 1 #pickup
+            attributes[9] = 1
         if 'o' in k:
-            attributes[-1] = 1 #open route
+            attributes[-1] = 1
         problem_representation_dict[k] = attributes
 
     mdvrpmix_variants = ProblemSet.get(name="mdvrpmix_list")
     for k in mdvrpmix_variants:
         attributes = variant_configs["vrpmix_list"].copy()
         if 'tw' in k:
-            attributes[5] = 1  #early_time
-            attributes[6] = 1  #late_time
-            attributes[7] = 1  #service_time
+            attributes[5] = 1
+            attributes[6] = 1
+            attributes[7] = 1
         if 'b' in k:
-            attributes[9] = 1 #pickup
+            attributes[9] = 1
         if 'o' in k:
-            attributes[-1] = 1 #open route
+            attributes[-1] = 1
         problem_representation_dict[k] = attributes
 
     amdvrpmix_variants = ProblemSet.get(name="amdvrpmix_list")
     for k in amdvrpmix_variants:
         attributes = variant_configs["avrpmix_list"].copy()
         if 'tw' in k:
-            attributes[5] = 1  #early_time
-            attributes[6] = 1  #late_time
-            attributes[7] = 1  #service_time
+            attributes[5] = 1
+            attributes[6] = 1
+            attributes[7] = 1
         if 'b' in k:
-            attributes[9] = 1 #pickup
+            attributes[9] = 1
         if 'o' in k:
-            attributes[-1] = 1 #open route
+            attributes[-1] = 1
         problem_representation_dict[k] = attributes
-    
+
     assert len(problem_representation_dict) == 110, f"problem_representation_dict should contain 110 problems, but got {len(problem_representation_dict)}"
 
     return problem_representation_dict
-
 
 

@@ -19,12 +19,11 @@ from itertools import product
 from typing import ClassVar, List, Optional, Union
 
 
-BEFORE_CVRP_PREFIXES = ("", "o") # 放在 cvrp 前面的前缀
-EXCLUSIVE_AFTER_CVRP_SUFFIXES = ("", "b", "bp") # 互斥选项：每个问题只能选一个
-OPTIONAL_AFTER_CVRP_SUFFIXES = ("l", "tw") # 可选选项：可以组合使用, 并且放在 cvrp 后面
+BEFORE_CVRP_PREFIXES = ("", "o")
+EXCLUSIVE_AFTER_CVRP_SUFFIXES = ("", "b", "bp")
+OPTIONAL_AFTER_CVRP_SUFFIXES = ("l", "tw")
 
 
-# ascending order by name length for better readability
 def sort_by_name_length(problem_list):
     return sorted(problem_list, key=len)
 
@@ -51,7 +50,6 @@ def with_problem_prefix(prefix, problem_list):
     return [f"{prefix}{problem}" for problem in problem_list]
 
 
-# build zero_shot_list, asymmetric_list and symmetric_list based on all_evaluated_list and train_problem_list
 def build_derived_lists(all_evaluated_list, train_problem_list):
     train_problem_set_ = set(train_problem_list)
     zero_shot_list = []
@@ -107,27 +105,21 @@ class ProblemSet:
     3. Based on symmetry:
         * Symmetric problems (55) -> `symmetric_list`
         * Asymmetric problems (55) -> `asymmetric_list`
-        
+
     4. Based on problem scale:
         * Large scale problems (3) -> `large_scale_list`
     """
 
-    # CVRP and its variants, combining l, o, tw, b, bp constraints, totaling 24 problems.
     vrpmix_list: ClassVar[List[str]] = build_vrpmix_list()
 
-    # ACVRP and its variants, combining l, o, tw, b, bp constraints, totaling 24 problems.
     avrpmix_list: ClassVar[List[str]] = with_problem_prefix("a", vrpmix_list)
 
-    # MDCVRP and its variants, combining l, o, tw, b, bp constraints, totaling 24 problems.
     mdvrpmix_list: ClassVar[List[str]] = with_problem_prefix("md", vrpmix_list)
 
-    # AMDCVRP and its variants, combining l, o, tw, b, bp constraints, totaling 24 problems.
     amdvrpmix_list: ClassVar[List[str]] = with_problem_prefix("amd", vrpmix_list)
 
-    # PDCVRP variants, which do not include pdtsp and apdtsp, totaling 4 problems.
     pdcvrp_list: ClassVar[List[str]] = sort_by_name_length(["pdcvrp", "apdcvrp", "opdcvrp", "aopdcvrp"])
 
-    # Remaining problems with one depot, totaling 10 problems.
     remaining_list: ClassVar[List[str]] = sort_by_name_length([
         "tsp", "pctsp", "spctsp", "op", "pdtsp", "atsp", "apctsp", "aspctsp", "aop", "apdtsp"
         ])
@@ -140,8 +132,7 @@ class ProblemSet:
     train_problem_list: ClassVar[List[str]] = sort_by_name_length([
         'atsp', 'acvrp', 'tsp', 'op', 'pctsp', 'cvrp', 'cvrpb', 'cvrptw', 'ocvrp', 'ocvrptw', 'pdtsp'
         ])
-    
-    # all evaluated problems, totaling 110 problems.
+
     all_evaluated_list: ClassVar[List[str]] = sort_by_name_length(
         vrpmix_list
         + avrpmix_list
@@ -155,15 +146,14 @@ class ProblemSet:
     all_sdvrpmix_list: ClassVar[List[str]] = sort_by_name_length(vrpmix_list + avrpmix_list)
     all_mdvrpmix_list: ClassVar[List[str]] = sort_by_name_length(mdvrpmix_list + amdvrpmix_list)
     all_vrpmix_list: ClassVar[List[str]] = sort_by_name_length(all_sdvrpmix_list + all_mdvrpmix_list)
-    
+
     zero_shot_list, asymmetric_list, symmetric_list = build_derived_lists(
         all_evaluated_list,
         train_problem_list,
     )
 
     large_scale_list: ClassVar[List[str]] = ["cvrptw", "cvrpb", "ocvrptw"]
-    
-    # construct a dictionary to store all collections for easy retrieval
+
     @classmethod
     def _collections(cls):
         return {
@@ -171,12 +161,11 @@ class ProblemSet:
             for name, value in vars(cls).items()
             if name.endswith("_list") and not name.startswith("_") and isinstance(value, list)
         }
-        
+
     @classmethod
     def get_all_problem_names(cls):
         return cls.all_evaluated_list
 
-    # get problems based on name or included/excluded characters(can be a list of multiple characters)
     @classmethod
     def get(
         cls,

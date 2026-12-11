@@ -11,7 +11,6 @@ from utils import *
 
 class Trainer:
     def __init__(self, args, env_params, model_params, optimizer_params, trainer_params):
-        # save arguments
         self.args = args
         self.env_params = env_params
         self.model_params = model_params
@@ -19,15 +18,10 @@ class Trainer:
         self.trainer_params = trainer_params
         self.strict_aux_losses = getattr(args, 'strict_aux_losses', False)
 
-        # ========================================
-        # LOSS WEIGHTS CONFIGURATION
-        # ========================================
-        # Lambda cho các auxiliary losses
         self.lambda_diffusion = trainer_params.get('lambda_diffusion', 0.1)
-        self.lambda_recon = trainer_params.get('lambda_recon', 0.0)  # Legacy recon (thường tắt)
+        self.lambda_recon = trainer_params.get('lambda_recon', 0.0)
         self.lambda_contrastive = trainer_params.get('lambda_contrastive', 0.01)
-        
-        # Log cấu hình loss
+
         print("=" * 60)
         print("LOSS CONFIGURATION:")
         print(f"  - RL Loss: 1.0 (base)")
@@ -40,7 +34,6 @@ class Trainer:
         self.log_path = args.log_path
         self.result_log = {"val_score": [], "val_gap": []}
 
-        # Main Components
         self.envs = get_env(self.args.problem)
         self.model = get_model(self.args.model_type)(**self.model_params).to(self.device)
         optimizer_class = torch.optim.AdamW if getattr(args, 'optimizer_type', 'Adam') == 'AdamW' else Optimizer
@@ -48,7 +41,6 @@ class Trainer:
         self.scheduler = Scheduler(self.optimizer, **self.optimizer_params['scheduler'])
         num_param(self.model)
 
-        # Restore
         self.start_epoch = 1
         if args.checkpoint is not None:
             checkpoint_fullname = args.checkpoint
@@ -61,9 +53,8 @@ class Trainer:
                 self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
             print(">> Checkpoint (Epoch: {}) Loaded!".format(checkpoint['epoch']))
 
-        # utility
         self.time_estimator = TimeEstimator()
-        
+
         self.train_log_file = open(f"{self.log_path}/train_log.csv", 'w', newline='')
         self.train_logger = csv.writer(self.train_log_file)
         self.train_logger.writerow(['epoch', 'score', 'loss'])
@@ -73,11 +64,9 @@ class Trainer:
         for epoch in range(self.start_epoch, self.trainer_params['epochs']+1):
             print('=================================================================')
 
-            # Train
             train_score, train_loss = self._train_one_epoch(epoch)
             self.scheduler.step()
 
-            # Logs & Checkpoint
             elapsed_time_str, remain_time_str = self.time_estimator.get_est_string(epoch, self.trainer_params['epochs'])
             print("Epoch {:3d}/{:3d}: Time Est.: Elapsed[{}], Remain[{}]".format(
                 epoch, self.trainer_params['epochs'], elapsed_time_str, remain_time_str))
@@ -108,11 +97,10 @@ class Trainer:
             remaining = train_num_episode - episode
             batch_size = min(self.trainer_params['train_batch_size'], remaining)
 
-            # Chọn ngẫu nhiên một môi trường để huấn luyện (MTL setup)
             env = random.sample(self.envs, 1)[0](**self.env_params)
             data = env.get_random_problems(batch_size, self.env_params["problem_size"])
             avg_score, avg_loss = self._train_one_batch(data, env)
-            
+
             score_AM.update(avg_score, batch_size)
             loss_AM.update(avg_loss, batch_size)
             episode += batch_size
@@ -123,7 +111,6 @@ class Trainer:
                       f'task={env.problem}, score={avg_score:.4f}, '
                       f'losses={self.last_loss_components}', flush=True)
 
-        # Log Once, for each epoch
         print('Epoch {:3d}: Train ({:3.0f}%)  Score: {:.4f},  Loss: {:.4f}'.format(
             epoch, 100. * episode / train_num_episode, score_AM.avg, loss_AM.avg))
         self.train_logger.writerow([epoch, score_AM.avg, loss_AM.avg])
@@ -134,47 +121,32 @@ class Trainer:
         self.model.train()
         self.model.set_eval_type(self.model_params["eval_type"])
         batch_size = data.size(0) if isinstance(data, torch.Tensor) else data[-1].size(0)
-        
-        # ========================================
-        # PREP: Load problems và pre_forward
-        # ========================================
+
         env.load_problems(batch_size, problems=data, aug_factor=1)
         reset_state, _, _ = env.reset()
-        self.model.pre_forward(reset_state)  # Tính toán slots & original_features
-        
+        self.model.pre_forward(reset_state)
+
         prob_list = torch.zeros(size=(batch_size, env.pomo_size, 0), device=self.device)
 
-        # ========================================
-        # POMO ROLLOUT (Nhánh 1: VRP Policy)
-        # ========================================
         state, reward, done = env.pre_step()
         while not done:
             selected, prob = self.model(state)
             state, reward, done = env.step(selected)
             prob_list = torch.cat((prob_list, prob[:, :, None]), dim=2)
 
-        # ========================================
-        # LOSS COMPUTATION
-        # ========================================
-        loss_dict = {}  # Để tracking từng loss component
-        
-        # 1. REINFORCE Loss (RL Loss) - Nhánh 1
+        loss_dict = {}
+
         advantage = reward - reward.float().mean(dim=1, keepdims=True)
         log_prob = prob_list.log().sum(dim=2)
         rl_loss = -advantage * log_prob
         rl_loss_mean = rl_loss.mean()
         loss_dict['rl'] = rl_loss_mean.item()
 
-        # Score cho logging
         max_pomo_reward, _ = reward.max(dim=1)
         score_mean = -max_pomo_reward.float().mean()
 
-        # Total loss bắt đầu với RL loss
         total_loss = rl_loss_mean
 
-        # ========================================
-        # 2. SLOT DIFFUSION LOSS - Nhánh 2 (MỚI!)
-        # ========================================
         if self.lambda_diffusion > 0.0 and hasattr(self.model, "compute_slot_diffusion_loss"):
             try:
                 diffusion_loss = self.model.compute_slot_diffusion_loss()
@@ -186,9 +158,6 @@ class Trainer:
                 print(f" [Warning: Diffusion loss failed: {e}]", end="")
                 loss_dict['diffusion'] = 0.0
 
-        # ========================================
-        # 3. SLOT RECONSTRUCTION LOSS (Legacy, optional)
-        # ========================================
         if self.lambda_recon > 0.0 and hasattr(self.model, "compute_slot_reconstruction_loss"):
             try:
                 recon_loss = self.model.compute_slot_reconstruction_loss(reset_state)
@@ -200,9 +169,6 @@ class Trainer:
                 print(f" [Warning: Recon loss failed: {e}]", end="")
                 loss_dict['recon'] = 0.0
 
-        # ========================================
-        # 4. SLOT CONTRASTIVE LOSS
-        # ========================================
         if self.lambda_contrastive > 0.0 and hasattr(self.model, "compute_slot_contrastive_loss"):
             try:
                 contrastive_loss = self.model.compute_slot_contrastive_loss()
@@ -214,27 +180,16 @@ class Trainer:
                 print(f" [Warning: Contrastive loss failed: {e}]", end="")
                 loss_dict['contrastive'] = 0.0
 
-        # ========================================
-        # 5. AUX LOSS (MoE Load Balancing, nếu có)
-        # ========================================
         if hasattr(self.model, "aux_loss"):
             total_loss = total_loss + self.model.aux_loss
             loss_dict['aux'] = self.model.aux_loss.item()
 
-        # ========================================
-        # BACKWARD & OPTIMIZE
-        # ========================================
         if self.strict_aux_losses and not torch.isfinite(total_loss):
             raise FloatingPointError(f'Non-finite total loss: {loss_dict}')
         self.model.zero_grad()
         total_loss.backward()
         self.optimizer.step()
 
-        # ========================================
-        # LOGGING (Chi tiết loss components)
-        # ========================================
-        #loss_str = " | ".join([f"{k}: {v:.4f}" for k, v in loss_dict.items() if v > 0])
-        #print(f" [{loss_str}]", end="")
 
         self.last_loss_components = loss_dict
         return score_mean.item(), total_loss.item()
@@ -243,18 +198,17 @@ class Trainer:
         self.model.eval()
         self.model.set_eval_type(eval_type)
         batch_size = data.size(0) if isinstance(data, torch.Tensor) else data[-1].size(0)
-        
+
         with torch.no_grad():
             env.load_problems(batch_size, problems=data, aug_factor=aug_factor)
             reset_state, _, _ = env.reset()
             self.model.pre_forward(reset_state)
-            
+
             state, reward, done = env.pre_step()
             while not done:
                 selected, _ = self.model(state)
                 state, reward, done = env.step(selected)
 
-        # Return
         aug_reward = reward.reshape(aug_factor, batch_size, env.pomo_size)
         max_pomo_reward, _ = aug_reward.max(dim=2)
         no_aug_score = -max_pomo_reward[0, :].float()

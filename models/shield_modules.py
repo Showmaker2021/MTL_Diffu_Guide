@@ -24,7 +24,7 @@ class ShieldFeedForward(nn.Module):
 class ContextClusteringLayer(nn.Module):
     """
     Context-based soft clustering layer with task prompt (SHIELD, Goh et al., ICML 2025).
-    
+
     Clusters customer node features into Nc latent cluster centers based on problem constraints (task prompt).
     """
     def __init__(self, d_model=128, n_clusters=5, n_iters=5, task_dim=5, 
@@ -40,12 +40,11 @@ class ContextClusteringLayer(nn.Module):
         self.cluster_use_layernorm_state = cluster_use_layernorm_state
         self.cluster_include_depot = cluster_include_depot
 
-        # Trainable initial cluster centers: C0 [Nc, d]
         self.C0 = nn.Parameter(torch.randn(n_clusters, d_model) * (1.0 / math.sqrt(d_model)))
 
         self.W_H = nn.Linear(d_model, d_model)
         self.W_C = nn.Linear(2 * d_model if use_task_prompt else d_model, d_model)
-        
+
         if use_task_prompt:
             self.W_prompt = nn.Linear(task_dim, d_model, bias=False)
         else:
@@ -64,55 +63,52 @@ class ContextClusteringLayer(nn.Module):
         """
         B, N, d = H.shape
 
-        # Select customer nodes for clustering
         if not self.cluster_include_depot:
-            H_nodes = H[:, 1:, :]  # [B, N_cust, d]
+            H_nodes = H[:, 1:, :]
         else:
             H_nodes = H
 
         N_clustered = H_nodes.size(1)
 
-        # Compute task prompt alpha
         if self.use_task_prompt and gamma is not None:
             if gamma.dim() == 1:
                 gamma = gamma.unsqueeze(0)
             if gamma.size(0) == 1 and B > 1:
                 gamma = gamma.expand(B, -1)
-            alpha = self.W_prompt(gamma)  # [B, d]
+            alpha = self.W_prompt(gamma)
         else:
             alpha = None
 
-        C = self.C0.unsqueeze(0).expand(B, self.n_clusters, d)  # [B, Nc, d]
+        C = self.C0.unsqueeze(0).expand(B, self.n_clusters, d)
         psi = None
         C_sum = None
 
         for _ in range(self.n_iters):
-            H_hat = self.W_H(H_nodes)  # [B, N_clustered, d]
+            H_hat = self.W_H(H_nodes)
 
             if alpha is not None:
-                alpha_expanded = alpha.unsqueeze(1).expand(-1, self.n_clusters, -1)  # [B, Nc, d]
-                C_in = torch.cat([C, alpha_expanded], dim=-1)  # [B, Nc, 2d]
+                alpha_expanded = alpha.unsqueeze(1).expand(-1, self.n_clusters, -1)
+                C_in = torch.cat([C, alpha_expanded], dim=-1)
             else:
                 C_in = C
 
-            C_hat = self.W_C(C_in)  # [B, Nc, d]
+            C_hat = self.W_C(C_in)
 
-            logits = torch.matmul(H_hat, C_hat.transpose(1, 2)) / math.sqrt(d)  # [B, N_clustered, Nc]
+            logits = torch.matmul(H_hat, C_hat.transpose(1, 2)) / math.sqrt(d)
 
             if self.softmax_dim == "cluster":
-                psi = F.softmax(logits, dim=-1)  # normalize over clusters for each node
+                psi = F.softmax(logits, dim=-1)
             elif self.softmax_dim == "node":
-                psi = F.softmax(logits, dim=1)   # normalize over nodes for each cluster
+                psi = F.softmax(logits, dim=1)
             else:
                 raise ValueError(f"Unknown softmax_dim: {self.softmax_dim}")
 
-            C_sum = torch.einsum('bnj,bnd->bjd', psi, H_nodes)  # [B, Nc, d]
-            C = self.layer_norm(C_hat + C_sum)  # residual + LayerNorm
+            C_sum = torch.einsum('bnj,bnd->bjd', psi, H_nodes)
+            C = self.layer_norm(C_hat + C_sum)
 
-        # Pad psi back to full [B, N, Nc] so depot has 0 weight
         if not self.cluster_include_depot:
             psi_depot = torch.zeros(B, 1, self.n_clusters, device=H.device, dtype=H.dtype)
-            psi_full = torch.cat([psi_depot, psi], dim=1)  # [B, N, Nc]
+            psi_full = torch.cat([psi_depot, psi], dim=1)
         else:
             psi_full = psi
 
@@ -123,7 +119,7 @@ class ContextClusteringLayer(nn.Module):
 class MoDDecoderLayer(nn.Module):
     """
     Decoder layer with Mixture-of-Depths (MoD) routing (SHIELD, Goh et al., ICML 2025).
-    
+
     Tokens correspond to POMO agents (P = pomo_size).
     Intra-instance routing selects top-k agents (k = ceil(beta * P)) to execute
     Cross-Attention and Feed-Forward; unselected agents bypass via residual connection.
@@ -139,10 +135,8 @@ class MoDDecoderLayer(nn.Module):
         self.use_mod = use_mod
         self.router_activation = router_activation
 
-        # Router for selecting top-k agents
         self.router = nn.Linear(d_model, 1)
 
-        # Cross-Attention projections
         self.Wq = nn.Linear(d_model, n_heads * qkv_dim, bias=False)
         self.Wk = nn.Linear(d_model, n_heads * qkv_dim, bias=False)
         self.Wv = nn.Linear(d_model, n_heads * qkv_dim, bias=False)
@@ -178,26 +172,22 @@ class MoDDecoderLayer(nn.Module):
         """
         B, k, d = q_tokens.shape
         q_norm = self.norm1(q_tokens)
-        
-        # Multi-Head Cross Attention
-        Q = self.Wq(q_norm).view(B, k, self.n_heads, self.qkv_dim).transpose(1, 2)  # [B, n_heads, k, qkv_dim]
-        scores = torch.matmul(Q, K.transpose(-2, -1)) / math.sqrt(self.qkv_dim)  # [B, n_heads, k, N]
+
+        Q = self.Wq(q_norm).view(B, k, self.n_heads, self.qkv_dim).transpose(1, 2)
+        scores = torch.matmul(Q, K.transpose(-2, -1)) / math.sqrt(self.qkv_dim)
 
         if mask_tokens is not None:
-            # mask_tokens has -inf for illegal nodes
-            scores = scores + mask_tokens.unsqueeze(1)  # broadcast over heads
+            scores = scores + mask_tokens.unsqueeze(1)
 
         attn_weights = F.softmax(scores, dim=-1)
-        attn_out = torch.matmul(attn_weights, V)  # [B, n_heads, k, qkv_dim]
+        attn_out = torch.matmul(attn_weights, V)
         attn_out = attn_out.transpose(1, 2).contiguous().view(B, k, self.n_heads * self.qkv_dim)
-        attn_out = self.out_proj(attn_out)  # [B, k, d]
+        attn_out = self.out_proj(attn_out)
 
-        # Sublayer 1 residual & norm
         x = q_norm + attn_out
         x_norm = self.norm2(x)
-        ff_out = self.feed_forward(x_norm)  # [B, k, d]
-        
-        # Block output transformation f
+        ff_out = self.feed_forward(x_norm)
+
         f = attn_out + ff_out
         return f
 
@@ -214,44 +204,37 @@ class MoDDecoderLayer(nn.Module):
         B, P, d = h.shape
 
         if not self.use_mod or self.beta >= 1.0:
-            # Dense execution: all agents are updated
             f = self._block(h, K, V, mask)
             return h + f
 
-        # Mixture-of-Depths (MoD) routing
-        r_raw = self.router(h).squeeze(-1)  # [B, P]
+        r_raw = self.router(h).squeeze(-1)
         if self.router_activation == "sigmoid":
             r = torch.sigmoid(r_raw)
         else:
             r = r_raw
 
-        # Exclude finished agents from top-k competition
         if agent_done is not None:
             r_for_topk = r.masked_fill(agent_done, -1e9)
         else:
             r_for_topk = r
 
         k = max(1, math.ceil(self.beta * P))
-        top_idx = r_for_topk.topk(k, dim=1).indices  # [B, k]
+        top_idx = r_for_topk.topk(k, dim=1).indices
 
-        # Gather selected tokens and masks
         top_idx_expanded_d = top_idx.unsqueeze(-1).expand(-1, -1, d)
-        q_sel = h.gather(1, top_idx_expanded_d)  # [B, k, d]
-        r_sel = r.gather(1, top_idx)  # [B, k]
+        q_sel = h.gather(1, top_idx_expanded_d)
+        r_sel = r.gather(1, top_idx)
 
         if mask is not None:
             N = mask.size(-1)
             top_idx_expanded_m = top_idx.unsqueeze(-1).expand(-1, -1, N)
-            m_sel = mask.gather(1, top_idx_expanded_m)  # [B, k, N]
+            m_sel = mask.gather(1, top_idx_expanded_m)
         else:
             m_sel = None
 
-        # Execute block on selected top-k tokens only
-        f_sel = self._block(q_sel, K, V, m_sel)  # [B, k, d]
+        f_sel = self._block(q_sel, K, V, m_sel)
 
-        # MoD formulation (Eq. 4): out = q + r_sel * f
-        out_sel = q_sel + r_sel.unsqueeze(-1) * f_sel  # [B, k, d]
+        out_sel = q_sel + r_sel.unsqueeze(-1) * f_sel
 
-        # Scatter back: unselected agents retain their input h
         h_out = h.scatter(1, top_idx_expanded_d, out_sel)
         return h_out

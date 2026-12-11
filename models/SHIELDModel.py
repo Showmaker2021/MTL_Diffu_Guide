@@ -29,7 +29,7 @@ class SHIELDModel(nn.Module):
     """
     SHIELD: Multi-task Multi-distribution Vehicle Routing Solver with Sparsity and Hierarchy
     (Goh et al., ICML 2025).
-    
+
     Architecture:
     1. MoE Encoder (6 layers, top-2 MoE routing)
     2. Context-based Soft Clustering Layer (with task prompt gamma, Nc clusters, 5 iterations)
@@ -49,7 +49,6 @@ class SHIELDModel(nn.Module):
         self.problem = model_params.get('problem', None)
         self.aux_loss = 0
 
-        # SHIELD Hyperparameters
         self.decoder_layers_num = model_params.get('decoder_layers', 3)
         self.use_mod = model_params.get('use_mod', True)
         self.mod_beta = model_params.get('mod_beta', 0.10)
@@ -63,10 +62,8 @@ class SHIELDModel(nn.Module):
         self.cluster_include_depot = model_params.get('cluster_include_depot', False)
         self.router_activation = model_params.get('router_activation', 'none')
 
-        # 1. MoE Encoder (preserves original MVMoE architecture)
         self.encoder = MTL_Encoder(**model_params)
 
-        # 2. Context-based Soft Clustering Layer
         if self.use_cluster:
             self.clustering_layer = ContextClusteringLayer(
                 d_model=self.embedding_dim,
@@ -81,19 +78,14 @@ class SHIELDModel(nn.Module):
         else:
             self.clustering_layer = None
 
-        # 3. Context Query Projections (Eq. 7)
-        # h_last combines last node embedding + 4 dynamic features (load, time, length, open)
         self.W_last = nn.Linear(self.embedding_dim + 4, self.embedding_dim)
-        # h_first projects first node embedding
         self.W_first = nn.Linear(self.embedding_dim, self.embedding_dim)
 
         if self.use_cluster:
-            # W_combine maps concat([h_last, flatten(cluster_state)]) -> d
             self.W_combine = nn.Linear(self.embedding_dim + self.n_clusters * self.embedding_dim, self.embedding_dim)
         else:
             self.W_combine = None
 
-        # 4. Deep Decoder Layers (MoD)
         head_num = model_params['head_num']
         qkv_dim = model_params['qkv_dim']
         ff_dim = model_params['ff_hidden_dim']
@@ -110,14 +102,13 @@ class SHIELDModel(nn.Module):
             ) for _ in range(self.decoder_layers_num)
         ])
 
-        # State storage across decoding steps
-        self.encoded_nodes = None       # [B, N, d]
-        self.single_head_key = None     # [B, d, N]
-        self.cached_kv = None           # List of (K, V) per decoder layer
-        self.cluster_state = None       # [B, P, Nc, d]
-        self.psi = None                 # [B, N, Nc]
-        self.start_node = None          # [B, P]
-        
+        self.encoded_nodes = None
+        self.single_head_key = None
+        self.cached_kv = None
+        self.cluster_state = None
+        self.psi = None
+        self.start_node = None
+
         self.device = torch.device('cuda', torch.cuda.current_device()) if 'device' not in model_params.keys() else model_params['device']
 
     def pre_forward(self, reset_state):
@@ -140,27 +131,22 @@ class SHIELDModel(nn.Module):
             node_tw_end[:, :, None]
         ), dim=2)
 
-        # 1. MoE Encoder forward
         self.encoded_nodes, moe_loss = self.encoder(depot_xy, node_xy_demand_tw)
-        self.aux_loss = moe_loss  # Load-balancing loss for Trainer
+        self.aux_loss = moe_loss
 
         B, N, d = self.encoded_nodes.shape
-        self.single_head_key = self.encoded_nodes.transpose(1, 2)  # [B, d, N]
+        self.single_head_key = self.encoded_nodes.transpose(1, 2)
 
-        # 2. Precompute & cache K, V for all decoder layers
         self.cached_kv = [layer.compute_kv(self.encoded_nodes) for layer in self.decoder_layers]
 
-        # 3. Context-based Soft Clustering
         if self.use_cluster and self.clustering_layer is not None:
             gamma = getattr(reset_state, 'prob_emb', None)
             if gamma is None:
-                # Fallback multi-hot vector [C, O, B, L, TW]
                 gamma = torch.FloatTensor([[1, 0, 0, 0, 0]])
             gamma = gamma.to(self.device)
             C_init, self.psi = self.clustering_layer(self.encoded_nodes, gamma=gamma)
-            
-            # Per-agent cluster state will be instantiated when pomo_size is known in forward()
-            self.C_init = C_init  # [B, Nc, d]
+
+            self.C_init = C_init
             self.cluster_state = None
         else:
             self.C_init = None
@@ -183,15 +169,12 @@ class SHIELDModel(nn.Module):
 
         selected = selected.to(self.device)
         B, P = selected.shape
-        # Gather psi for selected nodes: [B, P, Nc]
         idx_psi = selected.unsqueeze(-1).expand(-1, -1, self.n_clusters)
-        psi_sel = self.psi.gather(1, idx_psi)  # [B, P, Nc]
+        psi_sel = self.psi.gather(1, idx_psi)
 
-        # Gather H for selected nodes: [B, P, d]
         idx_H = selected.unsqueeze(-1).expand(-1, -1, self.embedding_dim)
-        H_sel = self.encoded_nodes.gather(1, idx_H)  # [B, P, d]
+        H_sel = self.encoded_nodes.gather(1, idx_H)
 
-        # Outer product: [B, P, Nc, d]
         delta = psi_sel.unsqueeze(-1) * H_sel.unsqueeze(2)
         self.cluster_state = self.cluster_state - delta
 
@@ -203,53 +186,45 @@ class SHIELDModel(nn.Module):
         pomo_size = state.BATCH_IDX.size(1)
         orig_device = state.BATCH_IDX.device
 
-        # Step 0: Initial position at depot
         if state.selected_count == 0:
             selected = torch.zeros(size=(batch_size, pomo_size), dtype=torch.long, device=self.device)
             prob = torch.ones(size=(batch_size, pomo_size), device=self.device)
-            
-            # Initialize cluster state per agent [B, P, Nc, d]
+
             if self.use_cluster and self.C_init is not None:
                 self.cluster_state = self.C_init.unsqueeze(1).expand(-1, pomo_size, -1, -1).clone()
 
-        # Step 1: Multi-start node assignment
         elif state.selected_count == 1:
             selected = state.START_NODE.to(self.device)
-            self.start_node = selected  # Cache first node for h_first (Eq. 7)
+            self.start_node = selected
             prob = torch.ones(size=(batch_size, pomo_size), device=self.device)
 
-            # Subtract START_NODE from cluster state as it visits the first customer
             if self.use_cluster:
                 self._update_cluster_state(selected)
 
-        # Step >= 2: Autoregressive decoding with MoD and Cluster guidance
         else:
-            # 1. Query components
             cur_node = state.current_node.to(self.device)
-            encoded_last_node = _get_encoding(self.encoded_nodes, cur_node)  # [B, P, d]
+            encoded_last_node = _get_encoding(self.encoded_nodes, cur_node)
             attr = torch.cat((
                 state.load.to(self.device)[:, :, None],
                 state.current_time.to(self.device)[:, :, None],
                 state.length.to(self.device)[:, :, None],
                 state.open.to(self.device)[:, :, None]
-            ), dim=2)  # [B, P, 4]
+            ), dim=2)
 
-            input_last = torch.cat((encoded_last_node, attr), dim=2)  # [B, P, d+4]
-            h_last = self.W_last(input_last)  # [B, P, d]
+            input_last = torch.cat((encoded_last_node, attr), dim=2)
+            h_last = self.W_last(input_last)
 
             first_node = self.start_node if self.start_node is not None else torch.zeros_like(cur_node)
-            encoded_first_node = _get_encoding(self.encoded_nodes, first_node)  # [B, P, d]
-            h_first = self.W_first(encoded_first_node)  # [B, P, d]
+            encoded_first_node = _get_encoding(self.encoded_nodes, first_node)
+            h_first = self.W_first(encoded_first_node)
 
-            # 2. Context Query h(c) (Eq. 7)
             if self.use_cluster and self.cluster_state is not None:
-                cluster_flat = self.cluster_state.flatten(start_dim=2)  # [B, P, Nc*d]
-                combine_in = torch.cat([h_last, cluster_flat], dim=-1)  # [B, P, d + Nc*d]
-                h = self.W_combine(combine_in) + h_first                # [B, P, d]
+                cluster_flat = self.cluster_state.flatten(start_dim=2)
+                combine_in = torch.cat([h_last, cluster_flat], dim=-1)
+                h = self.W_combine(combine_in) + h_first
             else:
-                h = h_last + h_first                                     # [B, P, d]
+                h = h_last + h_first
 
-            # 3. Deep Decoder Layers with MoD (Eq. 4)
             agent_done = getattr(state, 'finished', None)
             if agent_done is not None:
                 agent_done = agent_done.to(self.device)
@@ -259,15 +234,12 @@ class SHIELDModel(nn.Module):
                 K_i, V_i = self.cached_kv[i]
                 h = layer(h, K_i, V_i, mask=ninf_mask, agent_done=agent_done)
 
-            # 4. Final Pointer Attention
-            # score: [B, P, N]
             score = torch.matmul(h, self.single_head_key) / self.sqrt_embedding_dim
             score_clipped = self.logit_clipping * torch.tanh(score)
             score_masked = score_clipped + ninf_mask
 
-            probs = F.softmax(score_masked, dim=-1)  # [B, P, N]
+            probs = F.softmax(score_masked, dim=-1)
 
-            # 5. Selection (Greedy or Softmax Sampling)
             batch_idx = state.BATCH_IDX.to(self.device)
             pomo_idx = state.POMO_IDX.to(self.device)
 
@@ -290,7 +262,6 @@ class SHIELDModel(nn.Module):
                 selected = selected.to(self.device)
                 prob = probs[batch_idx, pomo_idx, selected].reshape(batch_size, pomo_size)
 
-            # 6. Update cluster state with chosen nodes (Eq. 8)
             if self.use_cluster:
                 self._update_cluster_state(selected)
 

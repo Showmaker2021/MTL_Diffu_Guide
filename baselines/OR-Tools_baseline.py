@@ -9,12 +9,12 @@ from six.moves import xrange
 from ortools.constraint_solver import pywrapcp
 from ortools.constraint_solver import routing_enums_pb2
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, "..")  # for utils
+sys.path.insert(0, "..")
 from utils import check_extension, load_dataset, save_dataset, run_all_in_pool
 
 SPEED = 1.0
-SCALE = 100000  # EAS uses 1000, while AM uses 100000
-TIME_HORIZON = 3  # the tw_end for the depot node, all vehicles should return to depot before T
+SCALE = 100000
+TIME_HORIZON = 3
 
 
 def create_data_model(depot, loc, demand, capacity, route_limit=None, service_time=None, tw_start=None, tw_end=None, grid_size=1, problem="CVRP"):
@@ -28,32 +28,25 @@ def create_data_model(depot, loc, demand, capacity, route_limit=None, service_ti
     locations = [depot] + loc
     data['locations'] = [(to_int(x), to_int(y)) for (x, y) in locations]
     data['real_locations'] = locations
-    data['num_locations'] = len(data['locations'])  # the number of customer nodes + depot (exclude dummy_depot if any)
+    data['num_locations'] = len(data['locations'])
     data['demands'] = [0] + list(demand)
     data['num_vehicles'] = len(loc)
     data['vehicle_capacity'] = int(capacity)
 
-    # For Open Route (e.g., OVRP)
     data['dummy_depot'] = None
     if problem in ["OVRP", "OVRPB", "OVRPL", "OVRPTW", "OVRPBL", "OVRPLTW", "OVRPBTW", "OVRPBLTW"]:
-        data['dummy_depot'] = data['num_locations']  # len(loc) + 1
+        data['dummy_depot'] = data['num_locations']
 
-    # For TW
     if problem in ["VRPTW", "VRPBTW", "VRPLTW", "OVRPTW", "VRPBLTW", "OVRPLTW", "OVRPBTW", "OVRPBLTW"]:
-        # for depot: [0., 0.] -> Cumul(depot) = 0: vehicle must be at time 0 at depot
         data['time_windows'] = [(to_int(e), to_int(l)) for e, l in zip([0]+tw_start, [0]+tw_end)]
         data['service_time'] = to_int(service_time[0])
 
-    # For duration limit
     if problem in ["VRPL", "VRPBL", "VRPLTW", "OVRPL", "VRPBLTW", "OVRPBL", "OVRPLTW", "OVRPBLTW"]:
         data['distance'] = to_int(route_limit)
 
     return data
 
 
-#######################
-# Problem Constraints #
-#######################
 def Euc_distance(position_1, position_2):
     return int(np.sqrt((position_1[0] - position_2[0]) ** 2 + (position_1[1] - position_2[1]) ** 2))
 
@@ -63,7 +56,6 @@ def create_distance_evaluator(data):
         Creates callback to return distance between points.
     """
     _distances = {}
-    # precompute distance between location to have distance callback in O(1)
     for from_node in xrange(data['num_locations']):
         _distances[from_node] = {}
         for to_node in xrange(data['num_locations']):
@@ -79,7 +71,7 @@ def create_distance_evaluator(data):
         """
         from_node = manager.IndexToNode(from_index)
         to_node = manager.IndexToNode(to_index)
-        if to_node == data['dummy_depot']:  # for open route
+        if to_node == data['dummy_depot']:
             return 0
         else:
             return _distances[from_node][to_node]
@@ -93,9 +85,9 @@ def add_distance_constraints(routing, data, distance_evaluator_index):
     """
     routing.AddDimension(
         distance_evaluator_index,
-        0,  # null distance slack
+        0,
         data['distance'],
-        True,  # start cumul to zero
+        True,
         'Distance')
 
 
@@ -119,21 +111,19 @@ def add_capacity_constraints(routing, data, demand_evaluator_index, problem="CVR
     """
         Adds capacity constraint.
     """
-    if problem in ["VRPB", "OVRPB", "VRPBL", "VRPBTW", "VRPBLTW", "OVRPBL", "OVRPBTW", "OVRPBLTW"]:  # Optional for VRPB and VRPBL
-        # Note (Only for the problems with backhauls): need to relax the capacity constraint, otherwise OR-Tools cannot find initial feasible solution;
-        # However, it may be problematic since the vehicle could decide how many loads to carry from depot in this case.
+    if problem in ["VRPB", "OVRPB", "VRPBL", "VRPBTW", "VRPBLTW", "OVRPBL", "OVRPBTW", "OVRPBLTW"]:
         routing.AddDimension(
             demand_evaluator_index,
-            0,  # null capacity slack
+            0,
             data['vehicle_capacity'],
-            False,  # don't force start cumul to zero
+            False,
             'Capacity')
     else:
         routing.AddDimension(
             demand_evaluator_index,
-            0,  # null capacity slack
+            0,
             data['vehicle_capacity'],
-            True,  # start cumul to zero
+            True,
             'Capacity')
 
 
@@ -149,13 +139,12 @@ def create_time_evaluator(data):
         return int(data['distance_matrix'][from_node][to_node] / SPEED)
 
     _total_time = {}
-    # precompute total time to have time callback in O(1)
     for from_node in xrange(data['num_locations']):
         _total_time[from_node] = {}
         for to_node in xrange(data['num_locations']):
             if from_node == to_node:
                 _total_time[from_node][to_node] = 0
-            elif from_node == data['depot']:  # depot node -> customer node
+            elif from_node == data['depot']:
                 _total_time[from_node][to_node] = travel_time(data, from_node, to_node)
             else:
                 _total_time[from_node][to_node] = int(data['service_time'] + travel_time(data, from_node, to_node))
@@ -183,14 +172,12 @@ def add_time_window_constraints(routing, manager, data, time_evaluator_index, gr
     horizon = int(TIME_HORIZON / grid_size * SCALE + 0.5)
     routing.AddDimension(
         time_evaluator_index,
-        horizon,  # allow waiting time
-        horizon,  # maximum time per vehicle
-        False,  # don't force start cumul to zero since we are giving TW to start nodes
+        horizon,
+        horizon,
+        False,
         time)
     time_dimension = routing.GetDimensionOrDie(time)
 
-    # Add time window constraints for each location except depot
-    # and 'copy' the slack var in the solution object (aka Assignment) to print it
     for location_idx, time_window in enumerate(data['time_windows']):
         if location_idx == data['depot'] or location_idx == data['dummy_depot']:
             continue
@@ -198,24 +185,15 @@ def add_time_window_constraints(routing, manager, data, time_evaluator_index, gr
         time_dimension.CumulVar(index).SetRange(int(time_window[0]), int(time_window[1]))
         routing.AddToAssignment(time_dimension.SlackVar(index))
 
-    # Add time window constraints for each vehicle start and end node
-    # and 'copy' the slack var in the solution object (aka Assignment) to print it
     for vehicle_id in xrange(data['num_vehicles']):
         index = routing.Start(vehicle_id)
-        # Cumul(depot).SetRange(0, 0) -> vehicle must be at time 0 at depot
         time_dimension.CumulVar(index).SetRange(data['time_windows'][0][0], data['time_windows'][0][1])
         routing.AddToAssignment(time_dimension.SlackVar(index))
-        # for open route
         if data['dummy_depot']:
             index = routing.End(vehicle_id)
             time_dimension.CumulVar(index).SetRange(0, horizon)
-            # Warning: Slack var is not defined for vehicle's end node
-            # routing.AddToAssignment(time_dimension.SlackVar(index))
 
 
-###########
-# Printer #
-###########
 def print_solution(data, manager, routing, assignment, problem="CVRP", log_file=None):
     """
         Only print route, and calculate cost (total distance).
@@ -227,7 +205,7 @@ def print_solution(data, manager, routing, assignment, problem="CVRP", log_file=
         sorted_locs = loc_with_depot[np.concatenate(([0], tour, [0]))]
         if problem in ["CVRP", "VRPB", "VRPL", "VRPTW", "VRPBL", "VRPLTW", "VRPBTW", "VRPBLTW"]:
             return np.linalg.norm(sorted_locs[1:] - sorted_locs[:-1], axis=-1).sum()
-        elif problem in ["OVRP", "OVRPB", "OVRPL", "OVRPTW", "OVRPBL", "OVRPLTW", "OVRPBTW", "OVRPBLTW"]:  # no need to return to depot
+        elif problem in ["OVRP", "OVRPB", "OVRPL", "OVRPTW", "OVRPBL", "OVRPLTW", "OVRPBTW", "OVRPBLTW"]:
             full_tour = [0] + tour + [0]
             not_to_depot = np.array(full_tour)[1:] != 0
             return (np.linalg.norm(sorted_locs[1:] - sorted_locs[:-1], axis=-1) * not_to_depot).sum()
@@ -236,7 +214,6 @@ def print_solution(data, manager, routing, assignment, problem="CVRP", log_file=
 
     route = []
     total_distance, total_load = 0, 0
-    # distance_dimension = routing.GetDimensionOrDie('Distance')
     capacity_dimension = routing.GetDimensionOrDie('Capacity')
     for vehicle_id in xrange(data['num_vehicles']):
         if not routing.IsVehicleUsed(vehicle=vehicle_id, assignment=assignment):
@@ -252,17 +229,14 @@ def print_solution(data, manager, routing, assignment, problem="CVRP", log_file=
             route.append(manager.IndexToNode(index))
             previous_index = index
             index = assignment.Value(routing.NextVar(index))
-            # distance += routing.GetArcCostForVehicle(previous_index, index, vehicle_id)  # Bugs: always output 0 if given variable index, don't know why
             from_node, to_node = manager.IndexToNode(previous_index), manager.IndexToNode(index)
             to_node = to_node if to_node != data['dummy_depot'] else data['depot']
-            distance += data['distance_matrix'][from_node][to_node]  # use distance matrix instead
+            distance += data['distance_matrix'][from_node][to_node]
 
         load_var = capacity_dimension.CumulVar(index)
-        # dist_var = distance_dimension.CumulVar(index)
         plan_output += ' {0} Load({1})\n'.format(
             manager.IndexToNode(index),
             assignment.Value(load_var))
-        # assert distance == assignment.Value(dist_var), ">> Distance not match!"
         plan_output += 'Distance of the route: {}\n'.format(distance)
         plan_output += 'Load of the route: {}\n'.format(assignment.Value(load_var))
         if log_file:
@@ -270,7 +244,6 @@ def print_solution(data, manager, routing, assignment, problem="CVRP", log_file=
         total_distance += distance
         total_load += assignment.Value(load_var)
 
-    # double check
     cost = calc_vrp_cost(data['real_locations'][0], data['real_locations'][1:], route[1:], problem)
     if log_file:
         print('Route: {}'.format(route + [data['depot']]), file=log_file)
@@ -298,50 +271,40 @@ def solve_or_tools_log(directory, name, depot, loc, demand, capacity, route_limi
     data = create_data_model(depot, loc, demand, capacity, route_limit=route_limit, service_time=service_time,
                              tw_start=tw_start, tw_end=tw_end, grid_size=grid_size, problem=problem)
 
-    # Create the routing index manager
     if problem in ["OVRP", "OVRPB", "OVRPL", "OVRPTW", "OVRPBL", "OVRPLTW", "OVRPBTW", "OVRPBLTW"]:
         manager = pywrapcp.RoutingIndexManager(data['num_locations'] + 1, data['num_vehicles'], [data['depot']] * data['num_vehicles'], [data['dummy_depot']] * data['num_vehicles'])
     else:
         manager = pywrapcp.RoutingIndexManager(data['num_locations'], data['num_vehicles'], data['depot'])
 
-    # Create Routing Model
     routing = pywrapcp.RoutingModel(manager)
 
-    # Define weight of each edge
     distance_evaluator_index = routing.RegisterTransitCallback(partial(create_distance_evaluator(data), manager))
     routing.SetArcCostEvaluatorOfAllVehicles(distance_evaluator_index)
 
-    # Make sure to first minimize number of vehicles
-    # routing.SetFixedCostOfAllVehicles(0)
 
-    # Add Capacity constraint
     demand_evaluator_index = routing.RegisterUnaryTransitCallback(partial(create_demand_evaluator(data), manager))
     add_capacity_constraints(routing, data, demand_evaluator_index, problem=problem)
 
-    # Add Time Window (TW) constraint
     if problem in ["VRPTW", "VRPBTW", "VRPLTW", "OVRPTW", "VRPBLTW", "OVRPLTW", "OVRPBTW", "OVRPBLTW"]:
         time_evaluator_index = routing.RegisterTransitCallback(partial(create_time_evaluator(data), manager))
         add_time_window_constraints(routing, manager, data, time_evaluator_index, grid_size=grid_size)
 
-    # Add Duration Limit (L) constraint
     if problem in ["VRPL", "VRPBL", "VRPLTW", "OVRPL", "VRPBLTW", "OVRPBL", "OVRPLTW", "OVRPBLTW"]:
         add_distance_constraints(routing, data, distance_evaluator_index)
 
-    # Setting first solution heuristic (cheapest addition).
     search_parameters = pywrapcp.DefaultRoutingSearchParameters()
-    search_parameters.log_search = False  # print log
+    search_parameters.log_search = False
     search_parameters.time_limit.seconds = timelimit
     search_parameters.first_solution_strategy = (routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION)
     search_parameters.local_search_metaheuristic = (routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH)
 
-    # Solve the problem
     start = time.time()
     assignment = routing.SolveWithParameters(search_parameters)
     duration = time.time() - start
     if routing.status() not in [1, 2]:
         print(">> OR-Tools failed to solve instance {} - Solver status: {}".format(name, routing.status()))
         return None, None, duration
-    cost, route = print_solution(data, manager, routing, assignment, problem=problem, log_file=open(log_filename, 'w'))  # route does not include the first and last node (i.e., depot)
+    cost, route = print_solution(data, manager, routing, assignment, problem=problem, log_file=open(log_filename, 'w'))
     print("\n".join(["{}".format(r) for r in ([data['depot']] + route + [data['depot']])]), file=open(tour_filename, 'w'))
     save_dataset((route, duration), output_filename, disable_print=True)
 
@@ -395,7 +358,7 @@ if __name__ == '__main__':
             else:
                 raise NotImplementedError
 
-            depot = depot[0] if len(depot) == 1 else depot  # if depot: [[x, y]] -> [x, y]
+            depot = depot[0] if len(depot) == 1 else depot
             grid_size = 1
 
             return solve_or_tools_log(
@@ -411,13 +374,12 @@ if __name__ == '__main__':
             os.makedirs(target_dir)
 
         dataset = load_dataset(dataset_path)
-        # Note: only processing n items is handled by run_all_in_pool
         results, parallelism = run_all_in_pool(
             run_func,
             target_dir, dataset, opts, use_multiprocessing=use_multiprocessing
         )
 
-        costs, tours, durations = zip(*results)  # Not really costs since they should be negative
+        costs, tours, durations = zip(*results)
         print(">> Solving {} instances within {:.2f}s using OR-Tools".format(opts.n, time.time() - start_t))
         print("Average cost: {} +- {}".format(np.mean(costs), 2 * np.std(costs) / np.sqrt(len(costs))))
         print("Average serial duration: {} +- {}".format(np.mean(durations), 2 * np.std(durations) / np.sqrt(len(durations))))
@@ -425,7 +387,7 @@ if __name__ == '__main__':
         print("Calculated total duration: {}".format(timedelta(seconds=int(np.sum(durations) / parallelism))))
 
         results = [(i[0], i[1]) for i in results]
-        save_dataset(results, out_file)  # [(obj, route), ...]
+        save_dataset(results, out_file)
 
         try:
            shutil.rmtree(target_dir)

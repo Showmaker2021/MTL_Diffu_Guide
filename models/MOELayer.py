@@ -1,11 +1,3 @@
-# Sparsely-Gated Mixture-of-Experts Layers.
-# See "Outrageously Large Neural Networks"
-# https://arxiv.org/abs/1701.06538
-#
-# Author: David Rau
-#
-# The code is based on the TensorFlow implementation:
-# https://github.com/tensorflow/tensor2tensor/blob/master/tensor2tensor/utils/expert_utils.py
 
 
 import math
@@ -58,22 +50,16 @@ class SparseDispatcher(object):
         self._num_experts = num_experts
         self._routing_level = routing_level
 
-        # sort experts
         sorted_experts, index_sorted_experts = torch.nonzero(gates).sort(0)
 
-        # drop indices: corresponds to which expert
         _, self._expert_index = sorted_experts.split(1, dim=1)
 
-        # get according batch index for each expert
         self._batch_index = torch.nonzero(gates)[index_sorted_experts[:, 1], 0]
 
-        # calculate num samples that each expert gets
         self._part_sizes = (gates > 0).sum(0).tolist()
 
-        # expand gates to match with self._batch_index
         gates_exp = gates[self._batch_index.flatten()]
 
-        # get the corresponding weights
         self._nonzero_gates = torch.gather(gates_exp, 1, self._expert_index)
 
     def dispatch(self, inp):
@@ -87,8 +73,6 @@ class SparseDispatcher(object):
               a list of `num_experts` `Tensor`s with shapes
                 `[expert_batch_size_i, <extra_input_dims>]`.
         """
-        # assigns samples to experts whose gate is nonzero
-        # expand according to batch index so we can just split by _part_sizes
         inp_exp = inp[self._batch_index].squeeze(1)
         return torch.split(inp_exp, self._part_sizes, dim=0)
 
@@ -106,8 +90,6 @@ class SparseDispatcher(object):
             Returns:
               a `Tensor` with shape `[batch_size, <extra_output_dims>]`.
         """
-        # apply exp to expert outputs, so we are not longer in log space
-        # stitched = torch.cat(expert_out, 0).exp()
         stitched = torch.cat(expert_out, 0)
 
         if multiply_by_gates:
@@ -121,13 +103,9 @@ class SparseDispatcher(object):
         elif self._routing_level == "instance":
             zeros = torch.zeros(self._gates.size(0), expert_out[-1].size(1), expert_out[-1].size(-1), requires_grad=True, device=stitched.device)
 
-        # combine samples that have been processed by the same k experts
         combined = zeros.index_add(0, self._batch_index, stitched.float())
-        # add eps to all zero values in order to avoid nans when going back to log space
         combined[combined == 0] = np.finfo(float).eps
 
-        # back to log space
-        # return combined.log()
         return combined
 
     def expert_to_gates(self):
@@ -137,7 +115,6 @@ class SparseDispatcher(object):
               a list of `num_experts` one-dimensional `Tensor`s with type `tf.float32`
                   and shapes `[expert_batch_size_i]`
         """
-        # split nonzero gates for each expert
         return torch.split(self._nonzero_gates, self._part_sizes, dim=0)
 
 
@@ -179,7 +156,6 @@ class MoE(nn.Module):
         self.k = k
         self.T = T
 
-        # instantiate experts and gating/routing network
         if moe_model == "MLP":
             self.experts = nn.ModuleList([MLP(self.input_size, self.output_size, self.hidden_size) for _ in range(self.num_experts)])
         elif moe_model == "Linear":
@@ -193,7 +169,6 @@ class MoE(nn.Module):
             self.w_gate = nn.Parameter(torch.zeros(input_size, num_experts), requires_grad=True)
         self.w_noise = nn.Parameter(torch.zeros(input_size, num_experts), requires_grad=True)
         if not (routing_level in ["node", "instance"] and routing_method == "input_choice"):
-            # Refer to: https://github.com/pytorch/pytorch/blob/main/torch/nn/modules/linear.py
             torch.nn.init.kaiming_uniform_(self.w_gate, a=math.sqrt(5))
 
         self.softplus = nn.Softplus()
@@ -214,7 +189,6 @@ class MoE(nn.Module):
             a `Scalar`.
         """
         eps = 1e-10
-        # if only num_experts = 1
 
         if x.shape[0] == 1:
             return torch.tensor([0], device=x.device, dtype=x.dtype)
@@ -256,11 +230,10 @@ class MoE(nn.Module):
         top_values_flat = noisy_top_values.flatten()
 
         threshold_positions_if_in = torch.arange(batch, device=clean_values.device) * m + self.k
-        threshold_if_in = torch.unsqueeze(torch.gather(top_values_flat, 0, threshold_positions_if_in), 1)  # (batch_size, 1)
-        is_in = torch.gt(noisy_values, threshold_if_in)  # (batch_size, num_experts)
+        threshold_if_in = torch.unsqueeze(torch.gather(top_values_flat, 0, threshold_positions_if_in), 1)
+        is_in = torch.gt(noisy_values, threshold_if_in)
         threshold_positions_if_out = threshold_positions_if_in - 1
         threshold_if_out = torch.unsqueeze(torch.gather(top_values_flat, 0, threshold_positions_if_out), 1)
-        # is each value currently in the top k.
         normal = Normal(self.mean, self.std)
         prob_if_in = normal.cdf((clean_values - threshold_if_in)/noise_stddev)
         prob_if_out = normal.cdf((clean_values - threshold_if_out)/noise_stddev)
@@ -280,7 +253,6 @@ class MoE(nn.Module):
                 gates: a Tensor with shape [batch_size, num_experts]
                 load: a Tensor with shape [num_experts]
         """
-        # for instance-level routing: [batch_size, problem, input_size] -> [batch_size, input_size]
         x = x.mean(1) if self.routing_level == "instance" else x
 
         clean_logits = x @ self.w_gate
@@ -292,14 +264,13 @@ class MoE(nn.Module):
         else:
             logits = clean_logits
 
-        # calculate topk + 1 that will be needed for the noisy gates
         top_logits, top_indices = logits.topk(min(self.k + 1, self.num_experts), dim=-1)
         top_k_logits = top_logits[..., :self.k]
         top_k_indices = top_indices[..., :self.k]
         top_k_gates = self.softmax(top_k_logits / self.T)
 
-        zeros = torch.zeros_like(logits, requires_grad=True)  # (batch_size, num_experts)
-        gates = zeros.scatter(-1, top_k_indices, top_k_gates)  # non-topk elements will be 0
+        zeros = torch.zeros_like(logits, requires_grad=True)
+        gates = zeros.scatter(-1, top_k_indices, top_k_gates)
 
         if self.noisy_gating and self.k < self.num_experts and train:
             load = (self._prob_in_top_k(clean_logits, noisy_logits, noise_stddev, top_logits)).sum(0)
@@ -312,18 +283,13 @@ class MoE(nn.Module):
             Specialize for problem-level routing without noise, since no need for load balancing.
             x: [batch_size, -1, input_size]
         """
-        # for problem-level routing: [batch_size, problem, input_size] -> [1, input_size]
         x = x.mean(0).mean(0).unsqueeze(0) + prob_emb if prob_emb is not None else x.mean(0).mean(0).unsqueeze(0)
-        # x = x.max(0)[0].max(0)[0].unsqueeze(0) + prob_emb if prob_emb is not None else x.mean(0).mean(0).unsqueeze(0)
         logits = x @ self.w_gate
 
         top_logits, top_indices = logits.topk(min(self.k + 1, self.num_experts), dim=-1)
-        # top_indices = torch.multinomial(self.softmax(logits / self.T), self.k)  # sample
-        # top_logits = logits[:, top_indices.squeeze(0)]
-        selected_logits = top_logits[..., :self.k].squeeze(0)  # [1, k] -> [k]
+        selected_logits = top_logits[..., :self.k].squeeze(0)
         selected_indices = top_indices[..., :self.k].squeeze(0)
         selected_gates = self.softmax(selected_logits / self.T)
-        # print(selected_indices)
 
         return selected_indices, selected_gates
 
@@ -363,10 +329,8 @@ class MoE(nn.Module):
         assert self.routing_level in ["node", "instance", "problem"], "Unsupported Routing Level!"
         output_shape = list(x.size()[:-1]) + [self.output_size]
         if self.routing_level in ["instance", "problem"]:
-            # the input must have the shape of [batch_size, -1, input_size]
             assert x.dim() == 3
         elif self.routing_level == "node":
-            # the input must have the shape of [batch_size, input_size]
             x = x.reshape(-1, self.input_size) if x.dim() != 2 else x
 
         if self.routing_level == "problem":
@@ -381,8 +345,8 @@ class MoE(nn.Module):
             expert_outputs = []
             for i in expert_ids.tolist():
                 expert_outputs.append(self.experts[i](x).unsqueeze(0))
-            expert_outputs = torch.cat(expert_outputs, 0)  # [k, batch_size, -1, output_size]
-            y = (expert_outputs * gates.reshape(-1, 1, 1, 1)).sum(0)  # [batch_size, -1, output_size]
+            expert_outputs = torch.cat(expert_outputs, 0)
+            y = (expert_outputs * gates.reshape(-1, 1, 1, 1)).sum(0)
             return y, 0
         elif self.routing_level in ["node", "instance"]:
             """
@@ -395,16 +359,13 @@ class MoE(nn.Module):
                                         Refer to "Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer" in ICLR 2017.
                 """
                 gates, load = self.noisy_top_k_gating(x, self.training)
-                # calculate importance loss
                 importance = gates.sum(0)
                 loss = self.cv_squared(importance) + self.cv_squared(load)
                 loss *= loss_coef
                 dispatcher = SparseDispatcher(self.num_experts, gates, routing_level=self.routing_level)
                 expert_inputs = dispatcher.dispatch(x)
-                # gates = dispatcher.expert_to_gates()
-                expert_outputs = [self.experts[i](expert_inputs[i]) for i in range(self.num_experts)]  # [(batch_size*, num_experts), ...]
+                expert_outputs = [self.experts[i](expert_inputs[i]) for i in range(self.num_experts)]
                 y = dispatcher.combine(expert_outputs)
-                # an example of loss scales: reinforce_loss: tensor(-9.3630) aug_loss: tensor(0.0001)
                 return y.reshape(output_shape), loss
             elif self.routing_method == "expert_choice":
                 """
@@ -413,14 +374,13 @@ class MoE(nn.Module):
                                          Refer to "Mixture-of-Experts with Expert Choice Routing" in NeurIPS 2022.
                 """
                 assert self.input_size == self.output_size
-                # Here we view self.k as the capacity factor, and calculate k as: k = num_tokens * capacity_factor / num_experts
                 k = int(x.size(0) * self.k / self.num_experts)
                 expert_inputs_shape = [self.num_experts, k] + list(x.size()[1:])
-                G, I, P = self.expert_gating(x, k)  # [num_experts, topk]
-                expert_inputs = P.float() @ x.reshape(P.size(-1), -1)  # [num_experts, topk, -1]
-                expert_inputs = expert_inputs.reshape(expert_inputs_shape)  # [num_experts, topk, ..., input_size]
+                G, I, P = self.expert_gating(x, k)
+                expert_inputs = P.float() @ x.reshape(P.size(-1), -1)
+                expert_inputs = expert_inputs.reshape(expert_inputs_shape)
                 expert_outputs = [self.experts[i](expert_inputs[i]) for i in range(self.num_experts)]
-                expert_outputs = torch.stack(expert_outputs, 0)  # [num_experts, topk, ..., output_size]
+                expert_outputs = torch.stack(expert_outputs, 0)
                 output = torch.einsum('ijl,ij,ijd->ld', P, G, expert_outputs.reshape(self.num_experts, k, -1))
                 return output.reshape(output_shape), 0
             elif self.routing_method == "soft_moe":
@@ -429,13 +389,13 @@ class MoE(nn.Module):
                                     Refer to "From Sparse to Soft Mixtures of Experts" in arxiv 2308.00951.
                 """
                 x_ = x.mean(1) if self.routing_level == "instance" else x
-                logits = x_ @ self.w_gate  # [batch_size, num_experts * topk]
+                logits = x_ @ self.w_gate
                 expert_inputs_shape = [logits.size(-1)] + list(x.size()[1:])
-                expert_inputs = torch.softmax(logits, dim=0).T @ x.reshape(logits.size(0), -1)  # [num_experts * topk, -1]
+                expert_inputs = torch.softmax(logits, dim=0).T @ x.reshape(logits.size(0), -1)
                 expert_inputs = expert_inputs.reshape(expert_inputs_shape)
                 expert_outputs = [self.experts[i](expert_inputs[i*self.k: (i+1)*self.k]) for i in range(self.num_experts)]
-                expert_outputs = torch.stack(expert_outputs, 0).reshape(self.num_experts * self.k, -1)  # [num_experts, topk, ..., output_size] -> [num_experts * topk, -1]
-                output = torch.softmax(logits, dim=-1) @ expert_outputs  # [batch_size, -1]
+                expert_outputs = torch.stack(expert_outputs, 0).reshape(self.num_experts * self.k, -1)
+                output = torch.softmax(logits, dim=-1) @ expert_outputs
                 return output.reshape(output_shape), 0
             elif self.routing_method == "random":
                 """
@@ -446,7 +406,7 @@ class MoE(nn.Module):
                 gates = zeros.scatter(-1, random_indices, 1./self.k)
                 dispatcher = SparseDispatcher(self.num_experts, gates, routing_level=self.routing_level)
                 expert_inputs = dispatcher.dispatch(x)
-                expert_outputs = [self.experts[i](expert_inputs[i]) for i in range(self.num_experts)]  # [(batch_size*, num_experts), ...]
+                expert_outputs = [self.experts[i](expert_inputs[i]) for i in range(self.num_experts)]
                 y = dispatcher.combine(expert_outputs)
                 return y.reshape(output_shape), 0
             else:

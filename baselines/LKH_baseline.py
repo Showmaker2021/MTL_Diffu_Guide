@@ -6,7 +6,7 @@ from subprocess import check_call
 from urllib.parse import urlparse
 from datetime import timedelta
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, "..")  # for utils
+sys.path.insert(0, "..")
 from utils import check_extension, load_dataset, save_dataset, run_all_in_pool
 
 
@@ -52,7 +52,6 @@ def solve_lkh_log(executable, directory, name, depot, loc, demand, capacity, rou
     log_filename = os.path.join(directory, "{}.lkh{}.log".format(name, runs))
 
     try:
-        # May have already been run
         if os.path.isfile(output_filename) and not disable_cache:
             tour, duration = load_dataset(output_filename)
         else:
@@ -85,7 +84,7 @@ def calc_vrp_cost(depot, loc, tour, problem):
     sorted_locs = loc_with_depot[np.concatenate(([0], tour, [0]))]
     if problem in ["CVRP", "VRPB", "CVRPTW", "DCVRP", "VRPBTW"]:
         return np.linalg.norm(sorted_locs[1:] - sorted_locs[:-1], axis=-1).sum()
-    elif problem in ["OVRP"]:  # no need to return to depot
+    elif problem in ["OVRP"]:
         full_tour = [0] + tour + [0]
         not_to_depot = np.array(full_tour)[1:] != 0
         return (np.linalg.norm(sorted_locs[1:] - sorted_locs[:-1], axis=-1) * not_to_depot).sum()
@@ -94,7 +93,7 @@ def calc_vrp_cost(depot, loc, tour, problem):
 
 
 def write_lkh_par(filename, parameters):
-    default_parameters = {  # Use none to include as flag instead of kv
+    default_parameters = {
         "SPECIAL": None,
         "MAX_TRIALS": 10000,
         "RUNS": 10,
@@ -126,12 +125,9 @@ def read_lkh_vrplib(filename, n):
             if line.startswith("TOUR_SECTION"):
                 started = True
 
-    # print(tour, len(tour))
     assert len(tour) == dimension
-    tour = np.array(tour).astype(int) - 1  # Subtract 1 as depot is 1 and should be 0
-    tour[tour > n] = 0  # Any nodes above the number of nodes there are is also depot
-    # remove the first, last and redundant zeros
-    # print(tour)
+    tour = np.array(tour).astype(int) - 1
+    tour[tour > n] = 0
     final_tour, non_zero = [], True
     for e in tour:
         if non_zero or e != 0:
@@ -146,26 +142,19 @@ def read_lkh_vrplib(filename, n):
         tour = [0] + tour
     if tour[-1] == 0:
         tour = tour[:-1]
-    # print(tour)
 
-    assert tour[0] == 0  # Tour should start with depot
-    assert tour[-1] != 0  # Tour should not end with depot
+    assert tour[0] == 0
+    assert tour[-1] != 0
     return tour[1:].tolist()
 
 
 def write_vrplib(filename, depot, loc, demand, capacity, route_limit=None, service_time=None, tw_start=None, tw_end=None,
                  grid_size=1, scale=100000, name="Instance", problem="CVRP"):
 
-    # scale = 100000  # EAS uses 1000, while AM uses 100000
     to_int = lambda x: int(x / grid_size * scale + 0.5)
-    size_vehicle_dict = {50: 8, 100: 12}  # hardcoded, only for DCVRP
+    size_vehicle_dict = {50: 8, 100: 12}
 
     with open(filename, 'w') as f:
-        # 1. file head
-        # Note: 'VEHICLES' cannot >= 'DIMENSION'
-        #   a. for CVRP, no need to specifiy VEHICLES
-        #   b. for other problems, need to specifiy VEHICLES, otherwise, VEHICLES=1 -> cannot find feasible solutions
-        #      for DCVRP, the performance heavily depend on the number of VEHICLES
         if problem in ["CVRP"]:
             f.write("\n".join([
                 "{} : {}".format(k, v)
@@ -223,40 +212,35 @@ def write_vrplib(filename, depot, loc, demand, capacity, route_limit=None, servi
         else:
             raise NotImplementedError
 
-        # 2. coordinates
         f.write("\n")
         f.write("NODE_COORD_SECTION\n")
         f.write("\n".join([
-            "{}\t{}\t{}".format(i + 1, to_int(x), to_int(y))  # VRPlib does not take floats
+            "{}\t{}\t{}".format(i + 1, to_int(x), to_int(y))
             for i, (x, y) in enumerate([depot] + loc)
         ]))
 
-        # 3. demand
         f.write("\n")
         backhauls = [i+1 for i, d in enumerate(demand) if d < 0]
         f.write("DEMAND_SECTION\n")
         f.write("\n".join([
-            "{}\t{}".format(i + 1, abs(int(d)))  # convert to int for lkh3, otherwise "DEMAND_SECTION: Node number out of range: 0"
+            "{}\t{}".format(i + 1, abs(int(d)))
             for i, d in enumerate([0] + demand)
         ]))
 
-        # 4. optional: time window
         if problem in ["CVRPTW", "VRPBTW"]:
             f.write("\n")
             f.write("TIME_WINDOW_SECTION\n")
             f.write("\n".join([
                 "{}\t{}\t{}".format(i + 1, to_int(e), to_int(l))
-                for i, (e, l) in enumerate(zip([0]+tw_start, [3]+tw_end))  # hardcoded: tw for depot: [0., 3.]
+                for i, (e, l) in enumerate(zip([0]+tw_start, [3]+tw_end))
             ]))
 
-        # 5. optional: backhauls
         if len(backhauls) > 0:
             f.write("\n")
             f.write("BACKHAUL_SECTION\n")
             f.write("\t".join(["{}".format(b) for b in backhauls]))
             f.write("\t-1")
 
-        # 6. file tail
         f.write("\n")
         f.write("DEPOT_SECTION\n")
         f.write("1\n")
@@ -316,7 +300,7 @@ if __name__ == "__main__":
             else:
                 raise NotImplementedError
 
-            depot = depot[0] if len(depot) == 1 else depot  # if depot: [[x, y]] -> [x, y]
+            depot = depot[0] if len(depot) == 1 else depot
             grid_size = 1
             if len(args) > 0:
                 depot_types, customer_types, grid_size = args
@@ -335,13 +319,12 @@ if __name__ == "__main__":
             os.makedirs(target_dir)
 
         dataset = load_dataset(dataset_path)
-        # Note: only processing n items is handled by run_all_in_pool
         results, parallelism = run_all_in_pool(
             run_func,
             target_dir, dataset, opts, use_multiprocessing=use_multiprocessing
         )
 
-        costs, tours, durations = zip(*results)  # Not really costs since they should be negative
+        costs, tours, durations = zip(*results)
         print(">> Solving {} instances within {:.2f}s using LKH3 - {} Runs".format(opts.n, time.time()-start_t, opts.runs))
         print("Average cost: {} +- {}".format(np.mean(costs), 2 * np.std(costs) / np.sqrt(len(costs))))
         print("Average serial duration: {} +- {}".format(np.mean(durations), 2 * np.std(durations) / np.sqrt(len(durations))))
@@ -349,6 +332,6 @@ if __name__ == "__main__":
         print("Calculated total duration: {}".format(timedelta(seconds=int(np.sum(durations) / parallelism))))
 
         results = [(i[0], i[1]) for i in results]
-        save_dataset(results, out_file)  # [(obj, route), ...]
+        save_dataset(results, out_file)
 
         os.system("rm -rf {}".format(target_dir))
